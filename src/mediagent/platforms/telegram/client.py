@@ -251,6 +251,8 @@ class TelethonTelegramClient:
             raw_message = message[0] if isinstance(message, list) else message
             if raw_message is None:
                 raise TelegramClientError("Telegram message was not found.")
+            if _is_web_preview_media(raw_message):
+                raise TelegramClientError("Telegram message does not have downloadable native media.")
             try:
                 downloaded_path = await _download_media_with_idle_timeout(
                     client,
@@ -601,16 +603,41 @@ def _forward_to_dict(header: Any) -> dict[str, Any] | None:
     return {key: value for key, value in output.items() if value not in (None, "")} or None
 
 
+def _is_web_preview_media(message: Any) -> bool:
+    raw_media = getattr(message, "media", None)
+    return raw_media is not None and type(raw_media).__name__ == "MessageMediaWebPage"
+
+
+def _native_media(message: Any) -> tuple[str, Any] | None:
+    raw_media = getattr(message, "media", None)
+    if raw_media is None:
+        return None
+    raw_media_type = type(raw_media).__name__
+    if raw_media_type == "MessageMediaPhoto":
+        photo = getattr(raw_media, "photo", None)
+        if photo is not None and type(photo).__name__ != "PhotoEmpty":
+            return "photo", photo
+        return None
+    if raw_media_type == "MessageMediaDocument":
+        document = getattr(raw_media, "document", None)
+        if document is not None and type(document).__name__ != "DocumentEmpty":
+            return "document", document
+        return None
+    return None
+
+
 def _media_to_dict(message: Any) -> dict[str, Any] | None:
-    if getattr(message, "photo", None):
+    native = _native_media(message)
+    if native is None:
+        return None
+    native_kind, payload = native
+    if native_kind == "photo":
         return {
-            "id": getattr(message.photo, "id", None),
+            "id": getattr(payload, "id", None),
             "kind": "photo",
             "mime_type": "image/jpeg",
         }
-    document = getattr(message, "document", None)
-    if not document:
-        return None
+    document = payload
     mime_type = getattr(document, "mime_type", None)
     attributes = getattr(document, "attributes", []) or []
     file_name = None
