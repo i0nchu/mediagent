@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,7 +11,7 @@ from mediagent.server.app import create_app
 
 
 class WebUITests(unittest.TestCase):
-    def test_webui_root_serves_self_contained_dashboard(self) -> None:
+    def test_webui_root_serves_self_contained_clean_workspace(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             app = create_app(
@@ -26,20 +27,29 @@ class WebUITests(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertIn("text/html", response.headers["content-type"])
                 html = response.text
-                # Verify all required Phase 3.5 control center sections are present
-                self.assertIn("Mediagent Control Center", html)
-                self.assertIn("Submit Links", html)
-                self.assertIn("Intake Queue", html)
-                self.assertIn("Target Subscriptions", html)
-                self.assertIn("Modular Providers", html)
-                self.assertIn("Recent Library Items", html)
-                self.assertIn("First-Run Setup Wizard", html)
-                self.assertIn("/api/jobs", html)
-                self.assertIn("/api/subscriptions", html)
-                self.assertIn("/api/providers", html)
-                self.assertIn("/api/assets", html)
-                self.assertIn("/api/setup", html)
-                # Offline-first: no external CDN script or stylesheet tags
+                # Verify all primary navigation views and API bindings exist
+                for token in (
+                    "下載佇列",
+                    "追蹤訂閱",
+                    "媒體庫",
+                    "來源模組",
+                    "快速設定",
+                    "/api/health",
+                    "/api/jobs",
+                    "/api/subscriptions",
+                    "/api/providers",
+                    "/api/assets",
+                    "/api/setup",
+                ):
+                    self.assertIn(token, html)
+
+                # Every placeholder stays concise (<= 10 characters)
+                placeholders = re.findall(r'placeholder="([^"]*)"', html)
+                self.assertTrue(placeholders)
+                for text in placeholders:
+                    self.assertLessEqual(len(text), 10, f"Placeholder too long: {text!r}")
+
+                # Offline-first: zero external CDN scripts/styles
                 self.assertNotIn("https://cdn.", html)
                 self.assertNotIn("unpkg.com", html)
 
