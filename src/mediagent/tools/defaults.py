@@ -21,6 +21,7 @@ from mediagent.tools import (
     metadata_tools,
     pixiv_tools,
     pixiv_library_tools,
+    provider_tools,
     reddit_tools,
     storage_tools,
     tagging_tools,
@@ -52,6 +53,7 @@ def create_default_registry() -> ToolRegistry:
         x_tools,
         pixiv_tools,
         pixiv_library_tools,
+        provider_tools,
         reddit_tools,
         telegram_tools,
     ):
