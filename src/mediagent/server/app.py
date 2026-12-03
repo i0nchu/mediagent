@@ -1,0 +1,381 @@
+"""FastAPI HTTP API and single-process service entrypoint for Mediagent."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from mediagent.core import db, intake_jobs, providers, subscriptions
+from mediagent.core.intake_policy import DownloadPolicy
+from mediagent.core.tooling import ToolContext
+from mediagent.server.worker import BackgroundWorker
+from mediagent.tools.defaults import create_default_registry
+
+
+class SubmitJobsPayload(BaseModel):
+    urls: list[str] = Field(..., min_length=1)
+    max_attempts: int = Field(default=3, ge=1, le=10)
+
+
+class CreateSubscriptionPayload(BaseModel):
+    provider: str
+    target_kind: str
+    target: str
+    display_name: str | None = None
+    interval_seconds: int = Field(default=3600, ge=60)
+    enabled: bool = True
+    options: dict[str, Any] = Field(default_factory=dict)
+
+
+class UpdateSubscriptionPayload(BaseModel):
+    display_name: str | None = None
+    interval_seconds: int | None = Field(default=None, ge=60)
+    enabled: bool | None = None
+    options: dict[str, Any] | None = None
+
+
+class ConfigureProviderPayload(BaseModel):
+    enabled: bool | None = None
+    settings: dict[str, Any] | None = None
+
+
+class RemoveAssetPayload(BaseModel):
+    reason: str | None = None
+
+
+class SetupWizardPayload(BaseModel):
+    enabled_providers: list[str] | None = None
+    provider_settings: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+
+def _setup_status(db_path: Path, library_dir: Path, data_dir: Path) -> dict[str, Any]:
+    with db.connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT value FROM schema_meta WHERE key = 'phase3_setup_completed'"
+        ).fetchone()
+    completed = bool(row and row["value"] == "1")
+    return {
+        "completed": completed,
+        "data_dir": str(data_dir),
+        "library_dir": str(library_dir),
+        "data_dir_writable": data_dir.exists() and os.access(data_dir, os.W_OK),
+        "library_dir_writable": library_dir.exists() and os.access(library_dir, os.W_OK),
+    }
+
+
+def _mark_setup_completed(db_path: Path) -> None:
+    with db.connect(db_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO schema_meta (key, value)
+            VALUES ('phase3_setup_completed', '1')
+            ON CONFLICT(key) DO UPDATE SET value = '1'
+            """
+        )
+
+
+def create_app(
+    *,
+    db_path: Path,
+    data_dir: Path,
+    library_dir: Path,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    http_client: Any | None = None,
+    enable_worker: bool = True,
+    poll_interval_seconds: float = 2.0,
+) -> FastAPI:
+    """Create a FastAPI application backed by SQLite and an in-process worker."""
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    library_dir.mkdir(parents=True, exist_ok=True)
+    db.initialize_database(db_path)
+
+    active_cwd = cwd or Path.cwd()
+    active_env = {
+        **dict(env or {}),
+        "MEDIAGENT_DATA_DIR": str(data_dir),
+        "MEDIAGENT_LIBRARY_DIR": str(library_dir),
+        "MEDIAGENT_DB_PATH": str(db_path),
+    }
+    worker = BackgroundWorker(
+        db_path=db_path,
+        data_dir=data_dir,
+        library_dir=library_dir,
+        cwd=active_cwd,
+        env=active_env,
+        http_client=http_client,
+        poll_interval_seconds=poll_interval_seconds,
+    )
+
+    def _tool_context(run_id: str) -> ToolContext:
+        return ToolContext(
+            cwd=active_cwd,
+            env=active_env,
+            dry_run=False,
+            run_id=run_id,
+            data_dir=data_dir,
+            library_dir=library_dir,
+            db_path=db_path,
+            http_client=http_client,
+        )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if enable_worker:
+            await worker.start()
+        try:
+            yield
+        finally:
+            if enable_worker:
+                await worker.stop()
+
+    app = FastAPI(title="Mediagent", version="0.3.0", lifespan=lifespan)
+    app.state.worker = worker
+    app.state.db_path = db_path
+    app.state.data_dir = data_dir
+    app.state.library_dir = library_dir
+    app.state.env = active_env
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index_page() -> HTMLResponse:
+        from mediagent.server.webui import render_webui_html
+
+        return HTMLResponse(content=render_webui_html())
+
+    @app.get("/api/health")
+    async def api_health() -> dict[str, Any]:
+        policy = DownloadPolicy.from_env(active_env)
+        return {
+            "status": "ok",
+            "schema_version": db.get_schema_version(db_path),
+            "worker_running": worker.running,
+            "recovered_jobs": worker.recovered_jobs,
+            "jobs": intake_jobs.summary(db_path),
+            "subscriptions": len(subscriptions.list_subscriptions(db_path)),
+            "download_policy": {
+                "video_max_bytes": policy.video_max_bytes,
+                "image_max_bytes": policy.image_max_bytes,
+                "audio_max_bytes": policy.audio_max_bytes,
+                "document_max_bytes": policy.document_max_bytes,
+            },
+            "setup": _setup_status(db_path, library_dir, data_dir),
+        }
+
+    # --- Setup Wizard ---
+    @app.get("/api/setup")
+    async def api_get_setup() -> dict[str, Any]:
+        return _setup_status(db_path, library_dir, data_dir)
+
+    @app.post("/api/setup")
+    async def api_complete_setup(payload: SetupWizardPayload) -> dict[str, Any]:
+        registry = providers.default_provider_registry()
+        if payload.enabled_providers is not None:
+            enabled_set = {item.strip().lower() for item in payload.enabled_providers}
+            for provider_id in registry.provider_ids():
+                registry.set_enabled(db_path, provider_id, provider_id in enabled_set, env=active_env)
+        for provider_id, settings in payload.provider_settings.items():
+            try:
+                registry.update_settings(db_path, provider_id, settings, env=active_env)
+            except providers.ProviderRegistryError as exc:
+                raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from None
+        _mark_setup_completed(db_path)
+        return {
+            "setup": _setup_status(db_path, library_dir, data_dir),
+            "providers": registry.list_providers(db_path=db_path, env=active_env),
+        }
+
+    # --- Intake Jobs ---
+    @app.get("/api/jobs")
+    async def api_list_jobs(
+        status: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        items = intake_jobs.list_jobs(db_path, status=status, limit=limit)
+        return {"jobs": items, "summary": intake_jobs.summary(db_path)}
+
+    @app.post("/api/jobs", status_code=201)
+    async def api_submit_jobs(payload: SubmitJobsPayload) -> dict[str, Any]:
+        created: list[dict[str, Any]] = []
+        for raw_url in payload.urls:
+            try:
+                created.append(intake_jobs.enqueue_job(db_path, raw_url, max_attempts=payload.max_attempts))
+            except intake_jobs.IntakeJobError as exc:
+                raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from None
+        return {"jobs": created, "count": len(created)}
+
+    @app.get("/api/jobs/{job_id}")
+    async def api_get_job(job_id: str) -> dict[str, Any]:
+        try:
+            return {"job": intake_jobs.get_job(db_path, job_id)}
+        except intake_jobs.IntakeJobError as exc:
+            raise HTTPException(status_code=404, detail={"code": exc.code, "message": str(exc)}) from None
+
+    @app.post("/api/jobs/{job_id}/retry")
+    async def api_retry_job(job_id: str) -> dict[str, Any]:
+        try:
+            return {"job": intake_jobs.retry_job(db_path, job_id)}
+        except intake_jobs.IntakeJobError as exc:
+            code = 404 if exc.code == "job_not_found" else 409
+            raise HTTPException(status_code=code, detail={"code": exc.code, "message": str(exc)}) from None
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    async def api_cancel_job(job_id: str) -> dict[str, Any]:
+        try:
+            return {"job": intake_jobs.cancel_job(db_path, job_id)}
+        except intake_jobs.IntakeJobError as exc:
+            raise HTTPException(status_code=404, detail={"code": exc.code, "message": str(exc)}) from None
+
+    # --- Subscriptions ---
+    @app.get("/api/subscriptions")
+    async def api_list_subscriptions(
+        provider: str | None = Query(default=None),
+        enabled_only: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        items = subscriptions.list_subscriptions(db_path, provider=provider, enabled_only=enabled_only)
+        return {"subscriptions": items, "count": len(items)}
+
+    @app.post("/api/subscriptions", status_code=201)
+    async def api_create_subscription(payload: CreateSubscriptionPayload) -> dict[str, Any]:
+        try:
+            sub = subscriptions.create_subscription(
+                db_path,
+                provider=payload.provider,
+                target_kind=payload.target_kind,
+                target=payload.target,
+                display_name=payload.display_name,
+                interval_seconds=payload.interval_seconds,
+                enabled=payload.enabled,
+                options=payload.options,
+            )
+        except subscriptions.SubscriptionError as exc:
+            status_code = 409 if exc.code == "subscription_exists" else 400
+            raise HTTPException(status_code=status_code, detail={"code": exc.code, "message": str(exc)}) from None
+        return {"subscription": sub}
+
+    @app.patch("/api/subscriptions/{subscription_id}")
+    async def api_update_subscription(subscription_id: str, payload: UpdateSubscriptionPayload) -> dict[str, Any]:
+        try:
+            sub = subscriptions.update_subscription(
+                db_path,
+                subscription_id,
+                display_name=payload.display_name,
+                interval_seconds=payload.interval_seconds,
+                enabled=payload.enabled,
+                options=payload.options,
+            )
+        except subscriptions.SubscriptionError as exc:
+            status_code = 404 if exc.code == "subscription_not_found" else 400
+            raise HTTPException(status_code=status_code, detail={"code": exc.code, "message": str(exc)}) from None
+        return {"subscription": sub}
+
+    @app.delete("/api/subscriptions/{subscription_id}")
+    async def api_delete_subscription(subscription_id: str) -> dict[str, Any]:
+        try:
+            removed = subscriptions.delete_subscription(db_path, subscription_id)
+        except subscriptions.SubscriptionError as exc:
+            raise HTTPException(status_code=404, detail={"code": exc.code, "message": str(exc)}) from None
+        return {"removed": removed}
+
+    @app.post("/api/subscriptions/{subscription_id}/run")
+    async def api_run_subscription(subscription_id: str) -> dict[str, Any]:
+        registry = create_default_registry()
+        result = await registry.run(
+            "subscription.run",
+            {"subscription_id": subscription_id},
+            _tool_context(f"api-sub-{subscription_id[:8]}"),
+        )
+        if not result.is_success:
+            err = result.error
+            status_code = 404 if (err and err.code == "subscription_not_found") else 400
+            raise HTTPException(status_code=status_code, detail=err.to_dict() if err else {"code": "run_failed"})
+        return result.data
+
+    # --- Providers ---
+    @app.get("/api/providers")
+    async def api_list_providers() -> dict[str, Any]:
+        registry = providers.default_provider_registry()
+        items = registry.list_providers(db_path=db_path, env=active_env)
+        return {"providers": items, "count": len(items)}
+
+    @app.get("/api/providers/{provider_id}")
+    async def api_get_provider(provider_id: str) -> dict[str, Any]:
+        registry = providers.default_provider_registry()
+        try:
+            return {"provider": registry.get_provider_status(provider_id, db_path=db_path, env=active_env)}
+        except providers.ProviderRegistryError as exc:
+            raise HTTPException(status_code=404, detail={"code": exc.code, "message": str(exc)}) from None
+
+    @app.patch("/api/providers/{provider_id}")
+    async def api_configure_provider(provider_id: str, payload: ConfigureProviderPayload) -> dict[str, Any]:
+        registry = providers.default_provider_registry()
+        try:
+            if payload.settings is not None:
+                updated = registry.update_settings(
+                    db_path,
+                    provider_id,
+                    payload.settings,
+                    enabled=payload.enabled,
+                    env=active_env,
+                )
+            elif payload.enabled is not None:
+                updated = registry.set_enabled(db_path, provider_id, payload.enabled, env=active_env)
+            else:
+                updated = registry.get_provider_status(provider_id, db_path=db_path, env=active_env)
+        except providers.ProviderRegistryError as exc:
+            status_code = 404 if exc.code == "unknown_provider" else 400
+            raise HTTPException(status_code=status_code, detail={"code": exc.code, "message": str(exc)}) from None
+        return {"provider": updated}
+
+    # --- Assets & Tombstone-Backed Removal ---
+    @app.get("/api/assets")
+    async def api_list_assets(
+        query: str | None = Query(default=None),
+        include_removed: bool = Query(default=False),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        registry = create_default_registry()
+        payload: dict[str, Any] = {"limit": limit, "include_removed": include_removed}
+        if query:
+            payload["query"] = query
+        result = await registry.run("library.asset.search", payload, _tool_context("api-assets-list"))
+        if not result.is_success:
+            err = result.error
+            raise HTTPException(status_code=400, detail=err.to_dict() if err else {"code": "search_failed"})
+        return result.data
+
+    @app.post("/api/assets/{asset_id}/remove")
+    async def api_remove_asset(asset_id: str, payload: RemoveAssetPayload | None = None) -> dict[str, Any]:
+        registry = create_default_registry()
+        tool_input: dict[str, Any] = {"asset_id": asset_id}
+        if payload and payload.reason:
+            tool_input["reason"] = payload.reason
+        result = await registry.run("library.asset.remove", tool_input, _tool_context(f"api-remove-{asset_id[:8]}"))
+        if not result.is_success:
+            err = result.error
+            status_code = 404 if (err and "not_found" in err.code) else 400
+            raise HTTPException(status_code=status_code, detail=err.to_dict() if err else {"code": "remove_failed"})
+        return result.data
+
+    @app.post("/api/assets/{asset_id}/restore")
+    async def api_restore_asset(asset_id: str) -> dict[str, Any]:
+        registry = create_default_registry()
+        result = await registry.run(
+            "library.asset.restore",
+            {"asset_id": asset_id},
+            _tool_context(f"api-restore-{asset_id[:8]}"),
+        )
+        if not result.is_success:
+            err = result.error
+            status_code = 404 if (err and "not_found" in err.code) else 400
+            raise HTTPException(status_code=status_code, detail=err.to_dict() if err else {"code": "restore_failed"})
+        return result.data
+
+    return app

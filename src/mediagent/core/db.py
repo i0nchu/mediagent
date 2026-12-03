@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 
-SCHEMA_VERSION = "18"
+SCHEMA_VERSION = "19"
 SQLITE_BUSY_TIMEOUT_MILLISECONDS = 30_000
 
 
@@ -34,6 +34,7 @@ def initialize_database(db_path: Path) -> dict[str, Any]:
             asset_tagging_jobs,
             assets,
             comic_sync_state,
+            intake_jobs,
             link_delivery_jobs,
             providers,
             subscriptions,
@@ -45,6 +46,7 @@ def initialize_database(db_path: Path) -> dict[str, Any]:
         comic_sync_state.ensure_schema(connection)
         providers.ensure_schema(connection)
         subscriptions.ensure_schema(connection)
+        intake_jobs.ensure_schema(connection)
         asset_reconciliation_required = (
             not assets_existed
             or _legacy_asset_refresh_required(previous_version)
