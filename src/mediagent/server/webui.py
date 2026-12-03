@@ -1238,10 +1238,6 @@ WEBUI_HTML = """<!doctype html>
               </div>
               <div class="asset-card-foot">
                 <div class="asset-card-name" title="${esc(a.filename)}">${esc(a.filename)}</div>
-                <div class="asset-card-meta">
-                  <span>${esc(a.platform)}</span>
-                  <span>${formatBytes(a.size_bytes)}</span>
-                </div>
               </div>
             </div>`;
         }).join("")}</div>`;
@@ -1292,12 +1288,12 @@ WEBUI_HTML = """<!doctype html>
 
       container.querySelectorAll("[data-quick-remove]").forEach(b => b.addEventListener("click", async ev => {
         ev.stopPropagation();
-        if (!confirm("確定移除？會保留墓碑避免重複抓回。")) return;
+        if (!confirm("確定移除？此項目之後不會重複抓回。")) return;
         await api(`/api/assets/${b.dataset.quickRemove}/remove`, {
           method: "POST",
           body: JSON.stringify({ reason: "webui_remove" }),
         });
-        toast("已移除（已記墓碑）");
+        toast("已移除");
         await loadAssets(false);
       }));
       container.querySelectorAll("[data-quick-restore]").forEach(b => b.addEventListener("click", async ev => {
@@ -1343,7 +1339,7 @@ WEBUI_HTML = """<!doctype html>
       const a = state.assets[idx];
       const slot = document.getElementById("lb-media-slot");
       if (a.lifecycle_state === "removed") {
-        slot.innerHTML = `<div class="asset-fallback" style="color:#cbd5e1;">${typeSvg(a.media_type)}<span>已移除（墓碑保護中）</span></div>`;
+        slot.innerHTML = `<div class="asset-fallback" style="color:#cbd5e1;">${typeSvg(a.media_type)}<span>已移除</span></div>`;
       } else if (a.preview_kind === "image" && a.media_url) {
         slot.innerHTML = `<img src="${esc(a.media_url)}" alt="${esc(a.filename)}" />`;
       } else if (a.preview_kind === "video" && a.media_url) {
@@ -1385,19 +1381,19 @@ WEBUI_HTML = """<!doctype html>
       actionsEl.innerHTML = `
         ${a.media_url ? `<a class="btn" href="${esc(a.media_url)}?download=1" style="text-decoration:none;">下載原檔</a>` : ""}
         ${a.lifecycle_state === "removed"
-          ? `<button class="btn primary" id="lb-restore-btn" type="button">還原資產</button>`
-          : `<button class="btn danger-icon" id="lb-remove-btn" type="button">移除（記墓碑）</button>`
+          ? `<button class="btn primary" id="lb-restore-btn" type="button">還原</button>`
+          : `<button class="btn danger-icon" id="lb-remove-btn" type="button">移除</button>`
         }
       `;
       const rmBtn = document.getElementById("lb-remove-btn");
       if (rmBtn) rmBtn.addEventListener("click", async () => {
-        if (!confirm("確定移除？系統會保留墓碑紀錄，不會重複抓回。")) return;
+        if (!confirm("確定移除？此項目之後不會重複抓回。")) return;
         await api(`/api/assets/${a.asset_id}/remove`, {
           method: "POST",
           body: JSON.stringify({ reason: "webui_remove" }),
         });
         closeLightbox();
-        toast("已移除（已記墓碑）");
+        toast("已移除");
         await loadAssets(false);
       });
       const rstBtn = document.getElementById("lb-restore-btn");
@@ -1541,7 +1537,7 @@ WEBUI_HTML = """<!doctype html>
     });
     document.getElementById("batch-remove-btn").addEventListener("click", async () => {
       if (!state.selectedIds.size) return;
-      if (!confirm(`確定移除 ${state.selectedIds.size} 筆？系統會保留墓碑紀錄。`)) return;
+      if (!confirm(`確定移除 ${state.selectedIds.size} 筆？之後不會重複抓回。`)) return;
       await api("/api/assets/batch", {
         method: "POST",
         body: JSON.stringify({ action: "remove", asset_ids: Array.from(state.selectedIds), reason: "webui_batch_remove" }),
