@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-AGENT_SHA256 = "8f9473bc08afb299aa63a1bc2625552cae120077dfed8a90da1494c41e906f5e"
+AGENT_SHA256 = "8c1b987451568863c893d6735b6594d6a7e227a279475cef747427b4b53bf154"
 
 
 class ProjectDocumentationTests(unittest.TestCase):

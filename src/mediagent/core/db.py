@@ -88,6 +88,16 @@ def _legacy_asset_refresh_required(previous_version: str | None) -> bool:
         return True
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """sqlite3.Connection that commits/rolls back and closes on context exit."""
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
+        try:
+            return super().__exit__(exc_type, exc_val, exc_tb)
+        finally:
+            self.close()
+
+
 def connect(db_path: Path) -> sqlite3.Connection:
     # Recurring source timers share one SQLite database.  A short writer must
     # be allowed to finish instead of making another otherwise healthy run
@@ -95,6 +105,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
     connection = sqlite3.connect(
         db_path,
         timeout=SQLITE_BUSY_TIMEOUT_MILLISECONDS / 1_000,
+        factory=_ClosingConnection,
     )
     connection.row_factory = sqlite3.Row
     connection.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MILLISECONDS}")
