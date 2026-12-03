@@ -40,11 +40,15 @@ class WebUITests(unittest.TestCase):
                     "媒體庫",
                     "來源模組",
                     "快速設定",
+                    "asset-lightbox",
+                    "asset-type-seg",
+                    "asset-platform-filter",
                     "/api/health",
                     "/api/jobs",
                     "/api/subscriptions",
                     "/api/providers",
                     "/api/assets",
+                    "/api/assets/batch",
                     "/api/setup",
                 ):
                     self.assertIn(token, html)
