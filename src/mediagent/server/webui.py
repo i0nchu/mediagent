@@ -1,4 +1,4 @@
-"""Self-contained, offline-first WebUI dashboard for Mediagent."""
+"""Self-contained, calm, visually-guided WebUI for Mediagent."""
 
 from __future__ import annotations
 
@@ -7,302 +7,682 @@ WEBUI_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Mediagent Control Center</title>
+  <title>Mediagent</title>
   <style>
     :root {
-      --bg: #f6f5f0;
+      --bg: #f4f5f7;
       --surface: #ffffff;
-      --surface-alt: #f0eee6;
-      --border: #dcd8cc;
-      --text: #1c1b18;
-      --muted: #666257;
-      --accent: #2c5f4f;
-      --accent-hover: #21493c;
-      --danger: #b43c2f;
-      --warn: #b36b00;
-      --ok: #266b41;
-      --radius: 10px;
+      --well: #eef0f4;
+      --well-hover: #e5e8ef;
+      --line: #e6e8ec;
+      --ink: #17191c;
+      --muted: #6b7280;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-hover: #1d4ed8;
+      --ok: #10b981;
+      --warn: #f59e0b;
+      --err: #ef4444;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.06);
     }
     * { box-sizing: border-box; }
+    html, body { height: 100%; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Noto Sans TC", sans-serif;
       background: var(--bg);
-      color: var(--text);
-      line-height: 1.5;
+      color: var(--ink);
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
     }
-    header {
+
+    /* App Shell */
+    .shell {
+      display: grid;
+      grid-template-columns: 232px 1fr;
+      min-height: 100vh;
+    }
+    .sidebar {
       background: var(--surface);
-      border-bottom: 1px solid var(--border);
-      padding: 14px 24px;
+      border-right: 1px solid var(--line);
+      padding: 22px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+    }
+    .brand {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
-      flex-wrap: wrap;
+      padding: 4px 10px;
     }
-    .brand { display: flex; align-items: baseline; gap: 10px; }
-    .brand h1 { margin: 0; font-size: 1.25rem; letter-spacing: -0.01em; }
-    .brand span { color: var(--muted); font-size: 0.85rem; }
-    .status-strip { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    .pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 0.78rem;
-      padding: 3px 10px;
-      border-radius: 999px;
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
-      font-variant-numeric: tabular-nums;
-    }
-    .pill.ok { background: #e8f5ec; border-color: #b7dfc4; color: var(--ok); }
-    .pill.warn { background: #fef3dc; border-color: #f0d08a; color: var(--warn); }
-    .pill.err { background: #fceae8; border-color: #ebb7b1; color: var(--danger); }
-    main { max-width: 1160px; margin: 20px auto; padding: 0 20px 48px; }
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 18px 20px;
-      margin-bottom: 18px;
-    }
-    .card h2 { margin: 0 0 10px; font-size: 1.05rem; }
-    .muted { color: var(--muted); font-size: 0.88rem; }
-    textarea, input[type="text"], input[type="number"], select {
-      width: 100%;
-      padding: 9px 11px;
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      font: inherit;
-      background: #fff;
-      color: var(--text);
-    }
-    textarea { min-height: 76px; resize: vertical; }
-    button {
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      padding: 7px 14px;
-      border-radius: 7px;
-      font: inherit;
-      font-size: 0.88rem;
-      cursor: pointer;
-    }
-    button:hover { background: var(--surface-alt); }
-    button.primary {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #fff;
-    }
-    button.primary:hover { background: var(--accent-hover); }
-    button.danger {
-      background: #fff;
-      border-color: #e4b5af;
-      color: var(--danger);
-    }
-    button.danger:hover { background: #fceae8; }
-    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    .tabs {
+    .brand-left {
       display: flex;
-      gap: 6px;
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 16px;
-      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      font-weight: 650;
+      font-size: 1rem;
+      letter-spacing: -0.02em;
     }
-    .tab-btn {
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--ink);
+      color: #fff;
+      display: grid;
+      place-items: center;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.err { background: var(--err); }
+    .dot.idle { background: #cbd5e1; }
+
+    .nav {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .nav-btn {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      width: 100%;
       border: none;
-      border-bottom: 2px solid transparent;
-      border-radius: 0;
       background: transparent;
-      padding: 9px 14px;
+      color: var(--muted);
+      padding: 10px 12px;
+      border-radius: var(--radius-md);
+      font: inherit;
+      font-size: 0.92rem;
       font-weight: 500;
+      cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+    .nav-btn:hover { background: var(--well); color: var(--ink); }
+    .nav-btn.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+    .nav-btn svg { width: 18px; height: 18px; flex-shrink: 0; }
+    .nav-count {
+      margin-left: auto;
+      font-size: 0.76rem;
+      font-variant-numeric: tabular-nums;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--well);
       color: var(--muted);
     }
-    .tab-btn.active {
-      color: var(--accent);
-      border-bottom-color: var(--accent);
-    }
-    .panel { display: none; }
-    .panel.active { display: block; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
-    th, td {
-      text-align: left;
-      padding: 9px 8px;
-      border-bottom: 1px solid var(--border);
-      vertical-align: top;
-    }
-    th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.03em; }
-    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; word-break: break-all; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
-    .provider-card {
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 14px;
-      background: var(--surface);
+    .nav-btn.active .nav-count { background: rgba(37, 99, 235, 0.12); color: var(--accent); }
+
+    .sidebar-footer {
+      margin-top: auto;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
       display: flex;
       flex-direction: column;
       gap: 8px;
     }
-    .wizard-banner {
-      background: #eef6f2;
-      border: 1px solid #b8d8cb;
-      border-radius: var(--radius);
-      padding: 16px 20px;
+    .meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 10px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .setup-trigger {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--ink);
+      padding: 9px 12px;
+      border-radius: var(--radius-md);
+      font: inherit;
+      font-size: 0.86rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .setup-trigger:hover { background: var(--well); }
+    .setup-badge {
+      margin-left: auto;
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--accent);
+      display: none;
+    }
+    .setup-trigger.needs-setup .setup-badge { display: inline-block; }
+
+    /* Main Stage */
+    .stage {
+      padding: 32px 36px 56px;
+      max-width: 920px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .view { display: none; }
+    .view.active { display: block; }
+
+    .stage-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+    .stage-head h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+
+    /* Command Intake Bar */
+    .intake-box {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: 8px 10px 8px 16px;
+      box-shadow: var(--shadow-md);
+      margin-bottom: 24px;
+    }
+    .intake-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .intake-row svg { width: 18px; height: 18px; color: var(--muted); flex-shrink: 0; }
+    .intake-input {
+      flex: 1;
+      border: none;
+      outline: none;
+      background: transparent;
+      font: inherit;
+      font-size: 0.96rem;
+      color: var(--ink);
+      padding: 8px 0;
+    }
+    .intake-multi {
+      display: none;
+      width: 100%;
+      border: none;
+      outline: none;
+      resize: vertical;
+      min-height: 88px;
+      background: transparent;
+      font: inherit;
+      font-size: 0.92rem;
+      color: var(--ink);
+      padding: 8px 0 4px;
+    }
+    .intake-box.multi .intake-input { display: none; }
+    .intake-box.multi .intake-multi { display: block; }
+    .intake-box.multi .intake-row { align-items: flex-start; padding-top: 4px; }
+
+    /* Buttons & Inputs */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: none;
+      background: var(--well);
+      color: var(--ink);
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      font: inherit;
+      font-size: 0.86rem;
+      font-weight: 550;
+      cursor: pointer;
+      transition: background 0.12s ease;
+      white-space: nowrap;
+    }
+    .btn:hover { background: var(--well-hover); }
+    .btn.primary { background: var(--accent); color: #fff; }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .btn.ghost { background: transparent; color: var(--muted); padding: 6px 10px; }
+    .btn.ghost:hover { background: var(--well); color: var(--ink); }
+    .btn.icon-only { width: 32px; height: 32px; padding: 0; border-radius: 8px; }
+    .btn.danger-icon:hover { background: #fee2e2; color: var(--err); }
+
+    .field {
+      border: 1px solid transparent;
+      background: var(--well);
+      color: var(--ink);
+      border-radius: var(--radius-sm);
+      padding: 8px 12px;
+      font: inherit;
+      font-size: 0.88rem;
+      outline: none;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .field:focus { background: var(--surface); border-color: var(--accent); }
+
+    /* Segmented Filter */
+    .seg {
+      display: inline-flex;
+      background: var(--well);
+      padding: 3px;
+      border-radius: 10px;
+      gap: 2px;
+    }
+    .seg button {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 5px 11px;
+      border-radius: 7px;
+      font: inherit;
+      font-size: 0.82rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .seg button.active {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: var(--shadow-sm);
+    }
+
+    /* Clean List Surface */
+    .list-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      box-shadow: var(--shadow-sm);
+    }
+    .list-row {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 13px 18px;
+      border-bottom: 1px solid var(--line);
+    }
+    .list-row:last-child { border-bottom: none; }
+    .row-main { flex: 1; min-width: 0; }
+    .row-title {
+      font-size: 0.92rem;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .row-sub {
+      font-size: 0.78rem;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 2px;
+      font-variant-numeric: tabular-nums;
+    }
+    .row-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+    .tag-chip {
+      font-size: 0.74rem;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--well);
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .tag-chip.accent { background: var(--accent-soft); color: var(--accent); }
+    .tag-chip.err { background: #fef2f2; color: var(--err); }
+
+    /* Empty State */
+    .empty {
+      padding: 48px 20px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    .empty svg { width: 32px; height: 32px; opacity: 0.35; margin-bottom: 10px; }
+
+    /* Add Subscription Bar */
+    .toolbar-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: 14px 16px;
+      margin-bottom: 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      box-shadow: var(--shadow-sm);
+    }
+    .toolbar-card .grow { flex: 1; min-width: 160px; }
+
+    /* Providers Grid */
+    .provider-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+      gap: 12px;
+    }
+    .provider-tile {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      box-shadow: var(--shadow-sm);
+    }
+    .provider-info { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .provider-avatar {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: var(--well);
+      color: var(--ink);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      font-size: 0.85rem;
+      flex-shrink: 0;
+    }
+    .provider-name { font-weight: 600; font-size: 0.94rem; }
+    .provider-state { display: flex; align-items: center; gap: 6px; font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+
+    /* iOS-style Toggle Switch */
+    .switch {
+      position: relative;
+      width: 42px;
+      height: 24px;
+      flex-shrink: 0;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: #d1d5db;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.16s ease;
+    }
+    .slider::before {
+      content: "";
+      position: absolute;
+      width: 18px;
+      height: 18px;
+      left: 3px;
+      top: 3px;
+      background: #fff;
+      border-radius: 999px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.18);
+      transition: transform 0.16s ease;
+    }
+    .switch input:checked + .slider { background: var(--accent); }
+    .switch input:checked + .slider::before { transform: translateX(18px); }
+
+    /* Setup Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.32);
+      backdrop-filter: blur(4px);
+      display: none;
+      place-items: center;
+      z-index: 40;
+      padding: 20px;
+    }
+    .modal-backdrop.open { display: grid; }
+    .modal {
+      background: var(--surface);
+      border-radius: 20px;
+      max-width: 520px;
+      width: 100%;
+      padding: 24px;
+      box-shadow: 0 24px 48px rgba(15, 23, 42, 0.18);
+    }
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
       margin-bottom: 18px;
     }
+    .modal-head h2 { margin: 0; font-size: 1.15rem; }
+    .check-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 14px 0 20px;
+    }
+    .check-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 13px;
+      border-radius: 999px;
+      background: var(--well);
+      font-size: 0.86rem;
+      font-weight: 500;
+      cursor: pointer;
+      user-select: none;
+    }
+    .check-pill input { accent-color: var(--accent); }
+    .storage-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+
+    /* Toast */
     .toast {
       position: fixed;
-      right: 20px;
-      bottom: 20px;
-      background: var(--text);
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%);
+      background: var(--ink);
       color: #fff;
-      padding: 10px 16px;
-      border-radius: 8px;
-      font-size: 0.88rem;
+      padding: 9px 16px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      box-shadow: var(--shadow-md);
       display: none;
-      z-index: 50;
+      z-index: 60;
     }
-    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; margin-bottom: 12px; }
+
+    @media (max-width: 780px) {
+      .shell { grid-template-columns: 1fr; }
+      .sidebar {
+        position: static;
+        height: auto;
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+        padding: 14px 16px;
+        gap: 12px;
+      }
+      .nav { flex-direction: row; overflow-x: auto; }
+      .nav-btn { width: auto; padding: 8px 12px; }
+      .sidebar-footer { display: none; }
+      .stage { padding: 20px 16px 40px; }
+    }
   </style>
 </head>
 <body>
-  <header>
-    <div class="brand">
-      <h1>Mediagent</h1>
-      <span>Media Collector &amp; Subscription Hub</span>
-    </div>
-    <div class="status-strip" id="health-strip">
-      <span class="pill">Loading health…</span>
-    </div>
-  </header>
-
-  <main>
-    <section id="setup-banner" class="wizard-banner" style="display:none;">
-      <div class="row" style="justify-content:space-between;">
-        <div>
-          <strong>First-Run Setup Wizard</strong>
-          <div class="muted">Select the platform providers you want enabled and confirm storage readiness.</div>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-left">
+          <span class="brand-mark">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
+            </svg>
+          </span>
+          <span>Mediagent</span>
         </div>
-        <button class="primary" id="open-setup-tab-btn" type="button">Configure Now</button>
+        <span class="dot idle" id="worker-dot" title="Worker 狀態"></span>
       </div>
-    </section>
 
-    <section class="card" id="intake-card">
-      <h2>Submit Links</h2>
-      <p class="muted" style="margin-top:0;">Paste one or more media URLs (one per line). Downloads run in the background with streaming, resume, and 16 GiB video policy.</p>
-      <textarea id="submit-urls" placeholder="https://x.com/...&#10;https://www.instagram.com/p/...&#10;https://www.pixiv.net/artworks/..."></textarea>
-      <div class="row" style="margin-top:10px; justify-content:space-between;">
-        <span class="muted" id="policy-hint"></span>
-        <button class="primary" id="submit-jobs-btn" type="button">Queue Download</button>
+      <nav class="nav" aria-label="主導覽">
+        <button class="nav-btn active" data-view="queue" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span>下載佇列</span>
+          <span class="nav-count" id="count-queue">0</span>
+        </button>
+        <button class="nav-btn" data-view="subscriptions" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/>
+          </svg>
+          <span>追蹤訂閱</span>
+          <span class="nav-count" id="count-subs">0</span>
+        </button>
+        <button class="nav-btn" data-view="library" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>
+          </svg>
+          <span>媒體庫</span>
+        </button>
+        <button class="nav-btn" data-view="providers" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/>
+          </svg>
+          <span>來源模組</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="meta-row">
+          <span id="worker-label">待機中</span>
+          <span id="policy-label">16 GB</span>
+        </div>
+        <button class="setup-trigger" id="open-setup-btn" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          <span>快速設定</span>
+          <span class="setup-badge"></span>
+        </button>
       </div>
-    </section>
+    </aside>
 
-    <nav class="tabs" role="tablist">
-      <button class="tab-btn active" data-tab="jobs" type="button">Queue</button>
-      <button class="tab-btn" data-tab="subscriptions" type="button">Subscriptions</button>
-      <button class="tab-btn" data-tab="providers" type="button">Providers</button>
-      <button class="tab-btn" data-tab="assets" type="button">Recent Library</button>
-      <button class="tab-btn" data-tab="setup" type="button">Setup &amp; Health</button>
-    </nav>
+    <main class="stage">
+      <!-- Queue View -->
+      <section class="view active" id="view-queue">
+        <div class="intake-box" id="intake-box">
+          <div class="intake-row">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+              <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+            </svg>
+            <input class="intake-input" id="submit-single" type="text" placeholder="貼上網址" />
+            <textarea class="intake-multi" id="submit-multi" placeholder="每行一個網址"></textarea>
+            <button class="btn ghost" id="toggle-multi-btn" type="button">多筆</button>
+            <button class="btn primary" id="submit-jobs-btn" type="button">加入</button>
+          </div>
+        </div>
 
-    <section class="panel active card" id="panel-jobs">
-      <div class="row" style="justify-content:space-between; margin-bottom:10px;">
-        <h2 style="margin:0;">Intake Queue</h2>
-        <div class="row">
-          <select id="jobs-filter" style="width:auto;">
-            <option value="">All statuses</option>
-            <option value="pending">Pending</option>
-            <option value="running">Running</option>
-            <option value="succeeded">Succeeded</option>
-            <option value="failed">Failed</option>
-            <option value="cancelled">Cancelled</option>
+        <div class="stage-head">
+          <h1>下載佇列</h1>
+          <div class="seg" id="job-filter-seg">
+            <button class="active" data-status="" type="button">全部</button>
+            <button data-status="pending" type="button">等待中</button>
+            <button data-status="succeeded" type="button">完成</button>
+            <button data-status="failed" type="button">失敗</button>
+          </div>
+        </div>
+        <div class="list-card" id="jobs-list"></div>
+      </section>
+
+      <!-- Subscriptions View -->
+      <section class="view" id="view-subscriptions">
+        <div class="stage-head">
+          <h1>追蹤訂閱</h1>
+        </div>
+        <div class="toolbar-card">
+          <select class="field" id="sub-provider">
+            <option value="instagram">Instagram</option>
+            <option value="jmcomic">JMComic</option>
           </select>
-          <button id="refresh-jobs-btn" type="button">Refresh</button>
+          <select class="field" id="sub-kind">
+            <option value="account">帳號</option>
+            <option value="comic">作品</option>
+            <option value="favorites">收藏</option>
+          </select>
+          <input class="field grow" id="sub-target" type="text" placeholder="@帳號或編號" />
+          <select class="field" id="sub-interval">
+            <option value="1800">30 分鐘</option>
+            <option value="3600" selected>1 小時</option>
+            <option value="21600">6 小時</option>
+            <option value="86400">24 小時</option>
+          </select>
+          <button class="btn primary" id="add-sub-btn" type="button">新增</button>
         </div>
-      </div>
-      <table>
-        <thead>
-          <tr><th>Status</th><th>Input</th><th>Attempts</th><th>Detail</th><th>Actions</th></tr>
-        </thead>
-        <tbody id="jobs-tbody"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
-      </table>
-    </section>
+        <div class="list-card" id="subs-list"></div>
+      </section>
 
-    <section class="panel card" id="panel-subscriptions">
-      <h2>Target Subscriptions</h2>
-      <p class="muted" style="margin-top:0;">Track specific Instagram accounts or JMComic works/favorites incrementally with duplicate &amp; tombstone protection.</p>
-      <div class="form-grid">
-        <select id="sub-provider">
-          <option value="instagram">Instagram</option>
-          <option value="jmcomic">JMComic</option>
-        </select>
-        <select id="sub-kind">
-          <option value="account">Account</option>
-          <option value="comic">Comic</option>
-          <option value="favorites">Favorites</option>
-        </select>
-        <input type="text" id="sub-target" placeholder="@username or album ID / URL" />
-        <input type="number" id="sub-interval" value="3600" min="60" placeholder="Interval (sec)" />
-      </div>
-      <div class="row" style="margin-bottom:14px;">
-        <button class="primary" id="add-sub-btn" type="button">Add Subscription</button>
-      </div>
-      <table>
-        <thead>
-          <tr><th>Provider</th><th>Target</th><th>Schedule</th><th>Last Run</th><th>Actions</th></tr>
-        </thead>
-        <tbody id="subs-tbody"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
-      </table>
-    </section>
-
-    <section class="panel card" id="panel-providers">
-      <h2>Modular Providers</h2>
-      <p class="muted" style="margin-top:0;">Enable or disable platform modules and adjust non-secret settings. Credentials stay in environment variables or mounted session files.</p>
-      <div class="grid" id="providers-grid"></div>
-    </section>
-
-    <section class="panel card" id="panel-assets">
-      <div class="row" style="justify-content:space-between; margin-bottom:10px;">
-        <div>
-          <h2 style="margin:0;">Recent Library Items</h2>
-          <span class="muted">Browse full photo/video galleries in Immich External Library. Deletions here write tombstones so removed items are never re-downloaded.</span>
+      <!-- Library View -->
+      <section class="view" id="view-library">
+        <div class="stage-head">
+          <h1>媒體庫</h1>
+          <div class="seg" id="asset-filter-seg">
+            <button class="active" data-removed="false" type="button">現存</button>
+            <button data-removed="true" type="button">含已移除</button>
+          </div>
         </div>
-        <div class="row">
-          <input type="text" id="asset-query" placeholder="Filter by filename or tag" style="width:220px;" />
-          <label class="row" style="gap:5px; font-size:0.85rem;">
-            <input type="checkbox" id="asset-include-removed" /> Show removed
-          </label>
-          <button id="refresh-assets-btn" type="button">Search</button>
+        <div class="toolbar-card">
+          <input class="field grow" id="asset-query" type="text" placeholder="搜尋檔名或標籤" />
+          <button class="btn" id="refresh-assets-btn" type="button">搜尋</button>
         </div>
-      </div>
-      <table>
-        <thead>
-          <tr><th>Asset</th><th>Type</th><th>Tags</th><th>State</th><th>Actions</th></tr>
-        </thead>
-        <tbody id="assets-tbody"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
-      </table>
-    </section>
+        <div class="list-card" id="assets-list"></div>
+      </section>
 
-    <section class="panel card" id="panel-setup">
-      <h2>Setup Wizard &amp; System Health</h2>
-      <div id="setup-storage-info" class="muted" style="margin-bottom:12px;"></div>
-      <div id="setup-provider-checks" class="grid" style="margin-bottom:14px;"></div>
-      <button class="primary" id="complete-setup-btn" type="button">Save &amp; Complete Setup</button>
-    </section>
-  </main>
+      <!-- Providers View -->
+      <section class="view" id="view-providers">
+        <div class="stage-head">
+          <h1>來源模組</h1>
+        </div>
+        <div class="provider-grid" id="providers-grid"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Setup Modal -->
+  <div class="modal-backdrop" id="setup-modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="快速設定">
+      <div class="modal-head">
+        <h2>快速設定</h2>
+        <button class="btn icon-only ghost" id="close-setup-btn" type="button" aria-label="關閉">✕</button>
+      </div>
+      <div class="storage-chips" id="setup-storage-chips"></div>
+      <div class="check-pills" id="setup-provider-pills"></div>
+      <div style="display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn" id="cancel-setup-btn" type="button">稍後</button>
+        <button class="btn primary" id="complete-setup-btn" type="button">完成設定</button>
+      </div>
+    </div>
+  </div>
 
   <div class="toast" id="toast"></div>
 
   <script>
-    const state = { providers: [], health: null };
+    const state = { jobStatus: "", includeRemoved: false, multiMode: false };
 
     function toast(msg) {
       const el = document.getElementById("toast");
       el.textContent = msg;
       el.style.display = "block";
       clearTimeout(toast._t);
-      toast._t = setTimeout(() => { el.style.display = "none"; }, 3000);
+      toast._t = setTimeout(() => { el.style.display = "none"; }, 2600);
     }
 
     async function api(path, opts = {}) {
@@ -318,216 +698,277 @@ WEBUI_HTML = """<!doctype html>
       return data;
     }
 
-    function esc(str) {
-      return String(str ?? "").replace(/[&<>"']/g, c => (
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => (
         { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
       ));
     }
 
-    function switchTab(name) {
-      document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
-      document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === `panel-${name}`));
+    function detectBadge(url) {
+      const u = String(url || "").toLowerCase();
+      if (u.includes("instagram.com")) return "IG";
+      if (u.includes("x.com") || u.includes("twitter.com")) return "X";
+      if (u.includes("pixiv.net")) return "Pixiv";
+      if (u.includes("reddit.com")) return "Reddit";
+      if (u.includes("18comic") || u.includes("jmcomic")) return "JM";
+      if (u.includes("nhentai")) return "NH";
+      if (u.includes("pornhub")) return "PH";
+      return "URL";
     }
 
-    document.querySelectorAll(".tab-btn").forEach(btn => {
-      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    function switchView(name) {
+      document.querySelectorAll(".nav-btn").forEach(b => b.classList.toggle("active", b.dataset.view === name));
+      document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === `view-${name}`));
+    }
+    document.querySelectorAll(".nav-btn").forEach(btn => {
+      btn.addEventListener("click", () => switchView(btn.dataset.view));
     });
-    document.getElementById("open-setup-tab-btn").addEventListener("click", () => switchTab("setup"));
+
+    const setupModal = document.getElementById("setup-modal");
+    document.getElementById("open-setup-btn").addEventListener("click", () => setupModal.classList.add("open"));
+    document.getElementById("close-setup-btn").addEventListener("click", () => setupModal.classList.remove("open"));
+    document.getElementById("cancel-setup-btn").addEventListener("click", () => setupModal.classList.remove("open"));
+
+    document.getElementById("toggle-multi-btn").addEventListener("click", () => {
+      state.multiMode = !state.multiMode;
+      document.getElementById("intake-box").classList.toggle("multi", state.multiMode);
+      document.getElementById("toggle-multi-btn").textContent = state.multiMode ? "單筆" : "多筆";
+    });
 
     async function loadHealth() {
       const h = await api("/api/health");
-      state.health = h;
-      const strip = document.getElementById("health-strip");
-      const gib = (h.download_policy.video_max_bytes / (1024 ** 3)).toFixed(0);
-      strip.innerHTML = `
-        <span class="pill ${h.worker_running ? "ok" : "warn"}">Worker: ${h.worker_running ? "Running" : "Idle"}</span>
-        <span class="pill">Schema v${esc(h.schema_version)}</span>
-        <span class="pill">Pending: ${h.jobs.pending}</span>
-        <span class="pill">Running: ${h.jobs.running}</span>
-        <span class="pill ${h.jobs.failed ? "err" : "ok"}">Failed: ${h.jobs.failed}</span>
-      `;
-      document.getElementById("policy-hint").textContent = `Video limit: ${gib} GiB · Subscriptions: ${h.subscriptions}`;
-      document.getElementById("setup-banner").style.display = h.setup.completed ? "none" : "block";
-      document.getElementById("setup-storage-info").innerHTML = `
-        Data dir: <span class="mono">${esc(h.setup.data_dir)}</span> (${h.setup.data_dir_writable ? "writable" : "NOT writable"})<br/>
-        Library dir: <span class="mono">${esc(h.setup.library_dir)}</span> (${h.setup.library_dir_writable ? "writable" : "NOT writable"})
+      const dot = document.getElementById("worker-dot");
+      dot.className = `dot ${h.worker_running ? "ok" : "warn"}`;
+      document.getElementById("worker-label").textContent = h.worker_running ? "運行中" : "待機中";
+      const gib = Math.round(h.download_policy.video_max_bytes / (1024 ** 3));
+      document.getElementById("policy-label").textContent = `${gib} GB`;
+      document.getElementById("count-queue").textContent = h.jobs.pending + h.jobs.running;
+      document.getElementById("count-subs").textContent = h.subscriptions;
+      document.getElementById("open-setup-btn").classList.toggle("needs-setup", !h.setup.completed);
+
+      document.getElementById("setup-storage-chips").innerHTML = `
+        <span class="tag-chip ${h.setup.data_dir_writable ? "accent" : "err"}">${h.setup.data_dir_writable ? "✓" : "✕"} data</span>
+        <span class="tag-chip ${h.setup.library_dir_writable ? "accent" : "err"}">${h.setup.library_dir_writable ? "✓" : "✕"} library</span>
+        <span class="tag-chip">v${esc(h.schema_version)}</span>
       `;
     }
 
     async function loadJobs() {
-      const status = document.getElementById("jobs-filter").value;
-      const data = await api(`/api/jobs${status ? `?status=${encodeURIComponent(status)}` : ""}`);
-      const tbody = document.getElementById("jobs-tbody");
+      const qs = state.jobStatus ? `?status=${encodeURIComponent(state.jobStatus)}` : "";
+      const data = await api(`/api/jobs${qs}`);
+      const el = document.getElementById("jobs-list");
       if (!data.jobs.length) {
-        tbody.innerHTML = `<tr><td colspan="5" class="muted">No jobs in queue.</td></tr>`;
+        el.innerHTML = `
+          <div class="empty">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <div>目前沒有任務</div>
+          </div>`;
         return;
       }
-      tbody.innerHTML = data.jobs.map(j => {
-        const cls = j.status === "succeeded" ? "ok" : (j.status === "failed" ? "err" : "warn");
-        const detail = j.error_message
-          ? `${esc(j.failure_kind || "error")}: ${esc(j.error_message)}`
-          : (j.asset_ids.length ? `${j.asset_ids.length} asset(s) ingested` : "Waiting");
+      el.innerHTML = data.jobs.map(j => {
+        const dotCls = j.status === "succeeded" ? "ok" : (j.status === "failed" ? "err" : (j.status === "cancelled" ? "idle" : "warn"));
+        const sub = j.error_message
+          ? `<span style="color:var(--err);">${esc(j.error_message)}</span>`
+          : (j.asset_ids.length ? `已入庫 ${j.asset_ids.length} 筆` : `嘗試 ${j.attempts}/${j.max_attempts}`);
         return `
-          <tr>
-            <td><span class="pill ${cls}">${esc(j.status)}</span></td>
-            <td class="mono">${esc(j.input_url)}</td>
-            <td>${j.attempts}/${j.max_attempts}</td>
-            <td>${detail}</td>
-            <td class="row">
-              ${j.status !== "running" ? `<button data-retry="${esc(j.id)}">Retry</button>` : ""}
-              ${(j.status === "pending" || j.status === "running") ? `<button class="danger" data-cancel="${esc(j.id)}">Cancel</button>` : ""}
-            </td>
-          </tr>
-        `;
+          <div class="list-row">
+            <span class="dot ${dotCls}"></span>
+            <span class="tag-chip">${detectBadge(j.input_url)}</span>
+            <div class="row-main">
+              <div class="row-title">${esc(j.input_url)}</div>
+              <div class="row-sub">${sub}</div>
+            </div>
+            <div class="row-actions">
+              ${j.status !== "running" ? `<button class="btn icon-only" title="重試" data-retry="${esc(j.id)}">↻</button>` : ""}
+              ${(j.status === "pending" || j.status === "running") ? `<button class="btn icon-only danger-icon" title="取消" data-cancel="${esc(j.id)}">✕</button>` : ""}
+            </div>
+          </div>`;
       }).join("");
-      tbody.querySelectorAll("[data-retry]").forEach(b => b.addEventListener("click", async () => {
+      el.querySelectorAll("[data-retry]").forEach(b => b.addEventListener("click", async () => {
         await api(`/api/jobs/${b.dataset.retry}/retry`, { method: "POST" });
-        toast("Job queued for retry");
+        toast("已重新排程");
         await refreshAll();
       }));
-      tbody.querySelectorAll("[data-cancel]").forEach(b => b.addEventListener("click", async () => {
+      el.querySelectorAll("[data-cancel]").forEach(b => b.addEventListener("click", async () => {
         await api(`/api/jobs/${b.dataset.cancel}/cancel`, { method: "POST" });
-        toast("Job cancelled");
+        toast("已取消");
         await refreshAll();
       }));
     }
 
     async function loadSubscriptions() {
       const data = await api("/api/subscriptions");
-      const tbody = document.getElementById("subs-tbody");
+      const el = document.getElementById("subs-list");
       if (!data.subscriptions.length) {
-        tbody.innerHTML = `<tr><td colspan="5" class="muted">No subscriptions yet.</td></tr>`;
+        el.innerHTML = `
+          <div class="empty">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/></svg>
+            <div>尚未建立訂閱</div>
+          </div>`;
         return;
       }
-      tbody.innerHTML = data.subscriptions.map(s => `
-        <tr>
-          <td>${esc(s.provider)} / ${esc(s.target_kind)}</td>
-          <td class="mono">${esc(s.display_name || s.target_id)}</td>
-          <td>${s.enabled ? `Every ${s.interval_seconds}s` : "Paused"}</td>
-          <td>${esc(s.last_status || "never")}</td>
-          <td class="row">
-            <button data-run-sub="${esc(s.id)}">Run</button>
-            <button data-toggle-sub="${esc(s.id)}" data-enabled="${s.enabled ? "0" : "1"}">${s.enabled ? "Pause" : "Resume"}</button>
-            <button class="danger" data-del-sub="${esc(s.id)}">Delete</button>
-          </td>
-        </tr>
+      el.innerHTML = data.subscriptions.map(s => `
+        <div class="list-row">
+          <span class="dot ${s.enabled ? "ok" : "idle"}"></span>
+          <span class="tag-chip accent">${esc(s.provider === "instagram" ? "IG" : "JM")}</span>
+          <div class="row-main">
+            <div class="row-title">${esc(s.display_name || s.target_id)}</div>
+            <div class="row-sub">
+              <span>${esc(s.target_kind)}</span>
+              <span>每 ${Math.round(s.interval_seconds / 60)} 分</span>
+              <span>${esc(s.last_status || "未執行")}</span>
+            </div>
+          </div>
+          <div class="row-actions">
+            <button class="btn icon-only" title="立即執行" data-run-sub="${esc(s.id)}">▶</button>
+            <label class="switch" title="啟用／暫停">
+              <input type="checkbox" data-toggle-sub="${esc(s.id)}" ${s.enabled ? "checked" : ""} />
+              <span class="slider"></span>
+            </label>
+            <button class="btn icon-only danger-icon" title="刪除" data-del-sub="${esc(s.id)}">✕</button>
+          </div>
+        </div>
       `).join("");
-      tbody.querySelectorAll("[data-run-sub]").forEach(b => b.addEventListener("click", async () => {
+      el.querySelectorAll("[data-run-sub]").forEach(b => b.addEventListener("click", async () => {
         try {
           await api(`/api/subscriptions/${b.dataset.runSub}/run`, { method: "POST" });
-          toast("Subscription run triggered");
-        } catch (e) { toast(`Run failed: ${e.message}`); }
+          toast("已觸發同步");
+        } catch (e) { toast(e.message); }
         await loadSubscriptions();
       }));
-      tbody.querySelectorAll("[data-toggle-sub]").forEach(b => b.addEventListener("click", async () => {
-        await api(`/api/subscriptions/${b.dataset.toggleSub}`, {
+      el.querySelectorAll("[data-toggle-sub]").forEach(cb => cb.addEventListener("change", async () => {
+        await api(`/api/subscriptions/${cb.dataset.toggleSub}`, {
           method: "PATCH",
-          body: JSON.stringify({ enabled: b.dataset.enabled === "1" }),
+          body: JSON.stringify({ enabled: cb.checked }),
         });
-        toast("Subscription updated");
+        toast(cb.checked ? "已啟用" : "已暫停");
         await loadSubscriptions();
       }));
-      tbody.querySelectorAll("[data-del-sub]").forEach(b => b.addEventListener("click", async () => {
+      el.querySelectorAll("[data-del-sub]").forEach(b => b.addEventListener("click", async () => {
         await api(`/api/subscriptions/${b.dataset.delSub}`, { method: "DELETE" });
-        toast("Subscription removed");
-        await loadSubscriptions();
+        toast("已刪除訂閱");
+        await refreshAll();
       }));
     }
 
     async function loadProviders() {
       const data = await api("/api/providers");
-      state.providers = data.providers;
       const grid = document.getElementById("providers-grid");
       grid.innerHTML = data.providers.map(p => `
-        <div class="provider-card">
-          <div class="row" style="justify-content:space-between;">
-            <strong>${esc(p.display_name)}</strong>
-            <span class="pill ${p.dependencies_available ? "ok" : "warn"}">
-              ${p.dependencies_available ? "Ready" : "Missing extra"}
-            </span>
+        <div class="provider-tile">
+          <div class="provider-info">
+            <div class="provider-avatar">${esc(p.display_name.slice(0, 2).toUpperCase())}</div>
+            <div>
+              <div class="provider-name">${esc(p.display_name)}</div>
+              <div class="provider-state">
+                <span class="dot ${p.dependencies_available ? "ok" : "warn"}"></span>
+                <span>${p.dependencies_available ? "就緒" : "缺套件"}</span>
+              </div>
+            </div>
           </div>
-          <div class="muted">${esc(p.description)}</div>
-          <div class="row" style="justify-content:space-between; margin-top:auto;">
-            <span class="muted">${p.enabled ? "Enabled" : "Disabled"}</span>
-            <button data-toggle-provider="${esc(p.provider_id)}" data-next="${p.enabled ? "0" : "1"}">
-              ${p.enabled ? "Disable" : "Enable"}
-            </button>
-          </div>
+          <label class="switch">
+            <input type="checkbox" data-toggle-provider="${esc(p.provider_id)}" ${p.enabled ? "checked" : ""} />
+            <span class="slider"></span>
+          </label>
         </div>
       `).join("");
-      grid.querySelectorAll("[data-toggle-provider]").forEach(b => b.addEventListener("click", async () => {
-        await api(`/api/providers/${b.dataset.toggleProvider}`, {
+      grid.querySelectorAll("[data-toggle-provider]").forEach(cb => cb.addEventListener("change", async () => {
+        await api(`/api/providers/${cb.dataset.toggleProvider}`, {
           method: "PATCH",
-          body: JSON.stringify({ enabled: b.dataset.next === "1" }),
+          body: JSON.stringify({ enabled: cb.checked }),
         });
-        toast("Provider updated");
+        toast(cb.checked ? "已開啟模組" : "已停用模組");
         await loadProviders();
       }));
 
-      const wizardGrid = document.getElementById("setup-provider-checks");
-      wizardGrid.innerHTML = data.providers.map(p => `
-        <label class="provider-card" style="cursor:pointer;">
-          <div class="row">
-            <input type="checkbox" class="wizard-provider-cb" value="${esc(p.provider_id)}" ${p.enabled ? "checked" : ""} />
-            <strong>${esc(p.display_name)}</strong>
-          </div>
-          <span class="muted">${esc(p.description)}</span>
+      document.getElementById("setup-provider-pills").innerHTML = data.providers.map(p => `
+        <label class="check-pill">
+          <input type="checkbox" class="wizard-provider-cb" value="${esc(p.provider_id)}" ${p.enabled ? "checked" : ""} />
+          <span>${esc(p.display_name)}</span>
         </label>
       `).join("");
     }
 
     async function loadAssets() {
       const q = document.getElementById("asset-query").value.trim();
-      const inc = document.getElementById("asset-include-removed").checked;
-      const qs = new URLSearchParams({ include_removed: inc ? "true" : "false" });
+      const qs = new URLSearchParams({ include_removed: state.includeRemoved ? "true" : "false" });
       if (q) qs.set("query", q);
       const data = await api(`/api/assets?${qs.toString()}`);
-      const tbody = document.getElementById("assets-tbody");
+      const el = document.getElementById("assets-list");
       const items = data.assets || [];
       if (!items.length) {
-        tbody.innerHTML = `<tr><td colspan="5" class="muted">No matching library assets.</td></tr>`;
+        el.innerHTML = `
+          <div class="empty">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+            <div>尚無媒體項目</div>
+          </div>`;
         return;
       }
-      tbody.innerHTML = items.map(a => `
-        <tr>
-          <td class="mono">${esc(a.filename || a.asset_id)}</td>
-          <td>${esc(a.media_type || "")}</td>
-          <td>${esc((a.tags || []).join(", "))}</td>
-          <td><span class="pill ${a.lifecycle_state === "active" ? "ok" : "warn"}">${esc(a.lifecycle_state || "active")}</span></td>
-          <td>
+      el.innerHTML = items.map(a => `
+        <div class="list-row">
+          <span class="dot ${a.lifecycle_state === "removed" ? "idle" : "ok"}"></span>
+          <span class="tag-chip">${esc(a.media_type || "file")}</span>
+          <div class="row-main">
+            <div class="row-title">${esc(a.filename || a.asset_id)}</div>
+            <div class="row-sub">${esc((a.tags || []).join(" · ") || a.asset_id)}</div>
+          </div>
+          <div class="row-actions">
             ${a.lifecycle_state === "removed"
-              ? `<button data-restore-asset="${esc(a.asset_id)}">Restore</button>`
-              : `<button class="danger" data-remove-asset="${esc(a.asset_id)}">Remove (Tombstone)</button>`
+              ? `<button class="btn" data-restore-asset="${esc(a.asset_id)}">還原</button>`
+              : `<button class="btn danger-icon" data-remove-asset="${esc(a.asset_id)}">移除</button>`
             }
-          </td>
-        </tr>
+          </div>
+        </div>
       `).join("");
-      tbody.querySelectorAll("[data-remove-asset]").forEach(b => b.addEventListener("click", async () => {
-        if (!confirm("Remove this media file and record a tombstone so subscriptions will not re-download it?")) return;
+      el.querySelectorAll("[data-remove-asset]").forEach(b => b.addEventListener("click", async () => {
+        if (!confirm("確定移除？系統會保留墓碑紀錄，不會重複抓回。")) return;
         await api(`/api/assets/${b.dataset.removeAsset}/remove`, {
           method: "POST",
           body: JSON.stringify({ reason: "webui_remove" }),
         });
-        toast("Asset removed with tombstone");
+        toast("已移除（已記墓碑）");
         await loadAssets();
       }));
-      tbody.querySelectorAll("[data-restore-asset]").forEach(b => b.addEventListener("click", async () => {
+      el.querySelectorAll("[data-restore-asset]").forEach(b => b.addEventListener("click", async () => {
         await api(`/api/assets/${b.dataset.restoreAsset}/restore`, { method: "POST" });
-        toast("Asset restored");
+        toast("已還原");
         await loadAssets();
       }));
     }
 
-    document.getElementById("submit-jobs-btn").addEventListener("click", async () => {
-      const urls = document.getElementById("submit-urls").value
-        .split(/\\r?\\n/).map(s => s.trim()).filter(Boolean);
-      if (!urls.length) return toast("Enter at least one URL");
+    async function submitJobs() {
+      const raw = state.multiMode
+        ? document.getElementById("submit-multi").value
+        : document.getElementById("submit-single").value;
+      const urls = raw.split(/\\r?\\n/).map(s => s.trim()).filter(Boolean);
+      if (!urls.length) return toast("請貼上網址");
       try {
         await api("/api/jobs", { method: "POST", body: JSON.stringify({ urls }) });
-        document.getElementById("submit-urls").value = "";
-        toast(`Queued ${urls.length} link(s)`);
+        document.getElementById("submit-single").value = "";
+        document.getElementById("submit-multi").value = "";
+        toast(`已加入 ${urls.length} 筆`);
         await refreshAll();
-      } catch (e) { toast(`Submit failed: ${e.message}`); }
+      } catch (e) { toast(e.message); }
+    }
+    document.getElementById("submit-jobs-btn").addEventListener("click", submitJobs);
+    document.getElementById("submit-single").addEventListener("keydown", e => {
+      if (e.key === "Enter") submitJobs();
+    });
+
+    document.getElementById("job-filter-seg").querySelectorAll("button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.jobStatus = btn.dataset.status;
+        document.querySelectorAll("#job-filter-seg button").forEach(b => b.classList.toggle("active", b === btn));
+        loadJobs();
+      });
+    });
+
+    document.getElementById("asset-filter-seg").querySelectorAll("button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.includeRemoved = btn.dataset.removed === "true";
+        document.querySelectorAll("#asset-filter-seg button").forEach(b => b.classList.toggle("active", b === btn));
+        loadAssets();
+      });
     });
 
     document.getElementById("add-sub-btn").addEventListener("click", async () => {
@@ -542,23 +983,24 @@ WEBUI_HTML = """<!doctype html>
           }),
         });
         document.getElementById("sub-target").value = "";
-        toast("Subscription added");
-        await loadSubscriptions();
-      } catch (e) { toast(`Add failed: ${e.message}`); }
+        toast("已新增訂閱");
+        await refreshAll();
+      } catch (e) { toast(e.message); }
+    });
+
+    document.getElementById("refresh-assets-btn").addEventListener("click", loadAssets);
+    document.getElementById("asset-query").addEventListener("keydown", e => {
+      if (e.key === "Enter") loadAssets();
     });
 
     document.getElementById("complete-setup-btn").addEventListener("click", async () => {
       const enabled = Array.from(document.querySelectorAll(".wizard-provider-cb"))
         .filter(cb => cb.checked).map(cb => cb.value);
       await api("/api/setup", { method: "POST", body: JSON.stringify({ enabled_providers: enabled }) });
-      toast("Setup completed");
+      setupModal.classList.remove("open");
+      toast("設定已儲存");
       await refreshAll();
     });
-
-    document.getElementById("jobs-filter").addEventListener("change", loadJobs);
-    document.getElementById("refresh-jobs-btn").addEventListener("click", loadJobs);
-    document.getElementById("refresh-assets-btn").addEventListener("click", loadAssets);
-    document.getElementById("asset-include-removed").addEventListener("change", loadAssets);
 
     async function refreshAll() {
       await Promise.all([loadHealth(), loadJobs(), loadSubscriptions(), loadProviders(), loadAssets()]);
