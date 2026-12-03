@@ -2,21 +2,28 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
 
-from fastapi.testclient import TestClient
-
 from mediagent.core import db, intake_jobs
 from mediagent.core.intake_policy import GIB
-from mediagent.server.app import create_app
+
+HAS_SERVER_TEST_DEPS = bool(
+    importlib.util.find_spec("fastapi") and importlib.util.find_spec("httpx")
+)
+if HAS_SERVER_TEST_DEPS:
+    from fastapi.testclient import TestClient
+
+    from mediagent.server.app import create_app
 
 PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
 )
 
 
+@unittest.skipUnless(HAS_SERVER_TEST_DEPS, "optional server/httpx dependencies are not installed")
 class ServerServiceTests(unittest.TestCase):
     def _make_app(self, root: Path, *, enable_worker: bool = False):
         data_dir = root / "data"
