@@ -16,6 +16,8 @@ from urllib.parse import urlparse
 from mediagent.core import assets, db, library_content
 from mediagent.core.comics import IGNORED_COMIC_SPACER_HEALTH
 from mediagent.core.filesystem import PathSafetyError, ensure_inside, normalize_path, resolve_placeholders
+from mediagent.core.http import StreamSizeLimitExceeded, UrllibHttpClient
+from mediagent.core.intake_policy import DownloadPolicy
 from mediagent.core.links import (
     ALLOWED_MEDIA_MIME_TYPES,
     LinkSafetyPolicy,
@@ -29,6 +31,7 @@ from mediagent.core.links import (
     normalize_url,
     resolution_to_media_item,
     sanitize_link_resolution_for_output,
+    stream_download_follow_redirects,
 )
 from mediagent.core.operational_logging import ProgressLogger
 from mediagent.core.storage import default_library_root, plan_storage_path, platform_library_env_name
@@ -706,12 +709,7 @@ def merge_comic_route_summary(summary: dict[str, Any], comic_summary: dict[str, 
 
 
 def _resolve_url(context: ToolContext, raw_url: str, input_data: dict[str, Any]) -> dict[str, Any]:
-    policy = LinkSafetyPolicy(
-        max_redirects=max(0, int(input_data.get("max_redirects", 3))),
-        timeout_seconds=float(input_data.get("timeout_seconds", 30.0)),
-        max_html_bytes=max(1, int(input_data.get("max_html_bytes", 1024 * 1024))),
-        max_media_bytes=max(1, int(input_data.get("max_media_bytes", 1024 * 1024 * 1024))),
-    )
+    policy = _link_safety_policy(input_data, context.env)
     request = ResolveRequest(
         http_client=context.http_client,
         policy=policy,
@@ -723,12 +721,21 @@ def _resolve_url(context: ToolContext, raw_url: str, input_data: dict[str, Any])
     return default_link_resolver_registry().resolve(raw_url, request=request)
 
 
-def _link_safety_policy(input_data: dict[str, Any]) -> LinkSafetyPolicy:
+def _link_safety_policy(
+    input_data: dict[str, Any],
+    env: Any = None,
+) -> LinkSafetyPolicy:
+    explicit_limit = input_data.get("max_media_bytes")
+    download_policy = DownloadPolicy.from_env(
+        env or {},
+        explicit_max_media_bytes=int(explicit_limit) if explicit_limit is not None else None,
+    )
     return LinkSafetyPolicy(
         max_redirects=max(0, int(input_data.get("max_redirects", 3))),
         timeout_seconds=float(input_data.get("timeout_seconds", 30.0)),
         max_html_bytes=max(1, int(input_data.get("max_html_bytes", 1024 * 1024))),
-        max_media_bytes=max(1, int(input_data.get("max_media_bytes", 1024 * 1024 * 1024))),
+        max_media_bytes=download_policy.limit_for("default"),
+        download_policy=download_policy,
     )
 
 
@@ -1254,6 +1261,10 @@ def _download_file_safely(
     content_transform: Callable[[bytes], bytes | _ContentTransformOutcome] | None = None,
     url_validator: Callable[[str], Any] | None = None,
     content_validator: Callable[[bytes, str], bool] | None = None,
+    media_type: str | None = None,
+    provider: str | None = None,
+    resume: bool = False,
+    progress_callback: Callable[[int, int | None], None] | None = None,
 ) -> ToolResult:
     partial_path = target_path.with_name(target_path.name + ".partial")
     try:
@@ -1268,7 +1279,8 @@ def _download_file_safely(
             details={"target_path": str(target_path)},
             category=ErrorCategory.VALIDATION,
         )
-    policy = _link_safety_policy(input_data)
+    policy = _link_safety_policy(input_data, context.env)
+    media_limit = policy.limit_for(media_type, mime_type=expected_mime_prefix, provider=provider)
     request = ResolveRequest(
         http_client=context.http_client,
         policy=policy,
@@ -1277,11 +1289,113 @@ def _download_file_safely(
         allowed_write_roots=tuple(context.allowed_write_roots()),
         dry_run=context.dry_run,
     )
+    active_client = context.http_client or UrllibHttpClient()
+    if content_transform is None and content_validator is None and hasattr(active_client, "stream_to_file"):
+        resume_from = partial_path.stat().st_size if (resume and partial_path.is_file()) else 0
+        if not resume and partial_path.exists():
+            _remove_partial(partial_path)
+        try:
+            stream_result, final_url = stream_download_follow_redirects(
+                url,
+                partial_path,
+                request=request,
+                max_bytes=media_limit,
+                headers=headers,
+                url_validator=url_validator,
+                resume_from=resume_from,
+                progress_callback=progress_callback,
+            )
+        except StreamSizeLimitExceeded as exc:
+            _remove_partial(partial_path)
+            return ToolResult.failure(
+                "too_large",
+                "Download exceeds the configured link media limit.",
+                details={
+                    "size_bytes": exc.content_length if exc.content_length is not None else exc.bytes_read,
+                    "bytes_read": exc.bytes_read,
+                    "max_media_bytes": media_limit,
+                },
+                category=ErrorCategory.NETWORK,
+            )
+        except URLSafetyError as exc:
+            _remove_partial(partial_path)
+            return ToolResult.failure(
+                "unsafe_url",
+                str(exc),
+                details={"reason": exc.reason, **exc.details},
+                category=ErrorCategory.NETWORK,
+            )
+        except Exception as exc:
+            if not resume:
+                _remove_partial(partial_path)
+            return ToolResult.failure(
+                "download_failed",
+                "Download failed during safe link GET.",
+                details={"exception_type": type(exc).__name__},
+                category=ErrorCategory.NETWORK,
+            )
+        if stream_result.status_code in (401, 403):
+            _remove_partial(partial_path)
+            return ToolResult.failure(
+                "requires_auth",
+                "Download URL requires authentication.",
+                details={"status_code": stream_result.status_code},
+                category=ErrorCategory.AUTH,
+            )
+        if not 200 <= stream_result.status_code < 300:
+            _remove_partial(partial_path)
+            return ToolResult.failure(
+                "download_failed",
+                "Download failed during safe link GET.",
+                details={"status_code": stream_result.status_code},
+                category=ErrorCategory.NETWORK,
+            )
+        mime_type = clean_mime(header_value(stream_result.headers, "content-type"))
+        final_url_suffix = Path(urlparse(final_url).path).suffix.lower()
+        if mime_type not in ALLOWED_MEDIA_MIME_TYPES and final_url_suffix == ".mov":
+            mime_type = "video/quicktime"
+        if mime_type not in ALLOWED_MEDIA_MIME_TYPES:
+            _remove_partial(partial_path)
+            return ToolResult.failure(
+                "unsupported_media_type",
+                "Download Content-Type is not an allowed media MIME type.",
+                details={"mime_type": mime_type},
+                category=ErrorCategory.NETWORK,
+            )
+        if expected_mime_prefix and not mime_type.startswith(expected_mime_prefix):
+            _remove_partial(partial_path)
+            return ToolResult.failure(
+                "download_validation_failed",
+                f"Content type does not start with {expected_mime_prefix!r}.",
+                details={"mime_type": mime_type},
+                category=ErrorCategory.NETWORK,
+            )
+        try:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            partial_path.replace(target_path)
+        except Exception:
+            _remove_partial(partial_path)
+            raise
+        return ToolResult.success(
+            {
+                "url": url,
+                "final_url": final_url,
+                "target_path": str(target_path),
+                "partial_path": str(partial_path),
+                "finalized": True,
+                "size_bytes": stream_result.bytes_written,
+                "checksum": f"sha256:{stream_result.sha256}",
+                "mime_type": mime_type,
+                "resumed": stream_result.resumed,
+                "policy_limit_bytes": media_limit,
+            },
+            artifacts=[{"type": "file", "path": str(target_path)}],
+        )
     try:
         response, final_url = fetch_limited_follow_redirects(
             url,
             request=request,
-            max_bytes=policy.max_media_bytes + 1,
+            max_bytes=media_limit + 1,
             headers=headers,
             url_validator=url_validator,
         )
@@ -1314,18 +1428,18 @@ def _download_file_safely(
             category=ErrorCategory.NETWORK,
         )
     content_length = int_header(response.headers, "content-length")
-    if content_length is not None and content_length > policy.max_media_bytes:
+    if content_length is not None and content_length > media_limit:
         return ToolResult.failure(
             "too_large",
             "Download Content-Length exceeds the configured link media limit.",
-            details={"size_bytes": content_length, "max_media_bytes": policy.max_media_bytes},
+            details={"size_bytes": content_length, "max_media_bytes": media_limit},
             category=ErrorCategory.NETWORK,
         )
-    if len(response.content) > policy.max_media_bytes:
+    if len(response.content) > media_limit:
         return ToolResult.failure(
             "too_large",
             "Download body exceeds the configured link media limit.",
-            details={"bytes_read": len(response.content), "max_media_bytes": policy.max_media_bytes},
+            details={"bytes_read": len(response.content), "max_media_bytes": media_limit},
             category=ErrorCategory.NETWORK,
         )
     mime_type = clean_mime(header_value(response.headers, "content-type"))
@@ -1482,6 +1596,9 @@ async def download_resolved_file_safely(
         content_validator=(
             lambda content, mime: mime == file_info.get("mime_type") and fxembed.valid_media_bytes(content, mime)
         ) if x_cdn else None,
+        media_type=file_info.get("media_type"),
+        provider=file_info.get("origin_source") or file_info.get("platform"),
+        resume=bool(input_data.get("resume", False)),
     )
 
 

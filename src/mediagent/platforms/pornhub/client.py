@@ -15,13 +15,14 @@ from typing import Any, Callable
 from urllib.parse import urljoin
 
 from mediagent.core.filesystem import PathSafetyError, ensure_inside
+from mediagent.core.intake_policy import DEFAULT_MAX_VIDEO_BYTES, DownloadPolicy, DownloadPolicyError
 from mediagent.core.links import URLSafetyError, validate_url_safety
 from mediagent.core import library_content, local_import
 from mediagent.platforms.pornhub.links import PornhubVideoLink, parse_exact_video_link
 
 
 DEFAULT_TIMEOUT_SECONDS = 60.0
-DEFAULT_MAX_MEDIA_BYTES = 8 * 1024 * 1024 * 1024
+DEFAULT_MAX_MEDIA_BYTES = DEFAULT_MAX_VIDEO_BYTES
 MAX_MEDIA_BYTES_ENV = "MEDIAGENT_PORNHUB_MAX_MEDIA_BYTES"
 DEFAULT_MAX_REDIRECTS = 3
 YtDlpFactory = Callable[[dict[str, Any]], Any]
@@ -48,7 +49,14 @@ def configured_media_limit(env: Mapping[str, str], explicit: Any = None) -> int:
     """Explicit tool limits override the provider's environment/default limit."""
     value = explicit if explicit is not None else env.get(MAX_MEDIA_BYTES_ENV)
     if value is None or isinstance(value, str) and not value.strip():
-        value = DEFAULT_MAX_MEDIA_BYTES
+        try:
+            return DownloadPolicy.from_env(env).limit_for("video", provider="pornhub")
+        except DownloadPolicyError:
+            raise PornhubClientError(
+                "pornhub_size_limit_invalid",
+                f"{MAX_MEDIA_BYTES_ENV} or max_media_bytes must be an integer between 1 MiB and 64 GiB.",
+                category="validation", details={"retryable": False},
+            ) from None
     try:
         if isinstance(value, bool) or not str(value).strip().isascii() or not str(value).strip().isdigit():
             raise ValueError

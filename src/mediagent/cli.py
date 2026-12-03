@@ -345,6 +345,12 @@ def build_parser() -> argparse.ArgumentParser:
     agent_skills_inspect.add_argument("--json", action="store_true", help="Emit machine-readable JSON.")
     agent_skills_inspect.set_defaults(handler=handle_agent_skills_inspect)
 
+    serve = subcommands.add_parser("serve", help="Run the Mediagent WebUI and background worker service.")
+    serve.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
+    serve.add_argument("--port", type=int, default=8080, help="Bind port (default: 8080).")
+    serve.add_argument("--no-worker", action="store_true", help="Serve HTTP API/UI without starting the background worker.")
+    serve.set_defaults(handler=handle_serve)
+
     return parser
 
 
@@ -368,6 +374,35 @@ def handle_init(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         compact_human=True,
     )
+
+
+def handle_serve(args: argparse.Namespace) -> int:
+    try:
+        import uvicorn
+
+        from mediagent.server.app import create_app
+    except ImportError:
+        print(
+            "Mediagent server dependencies are not installed. "
+            "Install the optional extra with: uv sync --extra server",
+            file=sys.stderr,
+        )
+        return EXIT_VALIDATION_ERROR
+
+    context = ToolContext.from_env(dry_run=False, cwd=Path.cwd())
+    data_dir = context.data_dir or (Path.cwd() / "data")
+    library_dir = context.library_dir or (Path.cwd() / "library")
+    db_path = context.db_path or (data_dir / "mediagent.sqlite3")
+    app = create_app(
+        db_path=db_path,
+        data_dir=data_dir,
+        library_dir=library_dir,
+        cwd=context.cwd,
+        env=context.env,
+        enable_worker=not bool(args.no_worker),
+    )
+    uvicorn.run(app, host=args.host, port=args.port)
+    return EXIT_SUCCESS
 
 
 def handle_add(args: argparse.Namespace) -> int:

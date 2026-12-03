@@ -1,0 +1,23 @@
+services:
+  mediagent:
+    build: .
+    container_name: mediagent
+    restart: unless-stopped
+    ports:
+      - "${MEDIAGENT_PORT:-8080}:8080"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MEDIAGENT_DATA_DIR: /data
+      MEDIAGENT_LIBRARY_DIR: /library
+      MEDIAGENT_DB_PATH: /data/mediagent.sqlite3
+    volumes:
+      - ${MEDIAGENT_DATA_HOST_DIR:-./data}:/data
+      - ${MEDIAGENT_LIBRARY_HOST_DIR:-./library}:/library
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=5)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

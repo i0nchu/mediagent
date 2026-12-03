@@ -39,9 +39,9 @@ class PornhubSizePolicyTests(unittest.TestCase):
         )
 
     def test_configuration_default_environment_and_explicit_precedence(self):
-        self.assertEqual(pc.DEFAULT_MAX_MEDIA_BYTES, 8 * GIB)
-        self.assertEqual(pc.configured_media_limit({}), 8 * GIB)
-        self.assertEqual(pc.configured_media_limit({pc.MAX_MEDIA_BYTES_ENV: ''}), 8 * GIB)
+        self.assertEqual(pc.DEFAULT_MAX_MEDIA_BYTES, 16 * GIB)
+        self.assertEqual(pc.configured_media_limit({}), 16 * GIB)
+        self.assertEqual(pc.configured_media_limit({pc.MAX_MEDIA_BYTES_ENV: ''}), 16 * GIB)
         self.assertEqual(pc.configured_media_limit({pc.MAX_MEDIA_BYTES_ENV: str(16 * GIB)}), 16 * GIB)
         self.assertEqual(pc.configured_media_limit({pc.MAX_MEDIA_BYTES_ENV: 'invalid'}, GIB), GIB)
         for invalid in ('no-limit', '0', str(MIB - 1), str(64 * GIB + 1), '1.5', '９９９９９９９', True):
@@ -95,7 +95,7 @@ class PornhubSizePolicyTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             result = self.materialize(Path(directory), KnownLarge, pc.DEFAULT_MAX_MEDIA_BYTES)
         self.assertEqual(result.mime_type, 'video/mp4')
-        self.assertEqual(FakeYtDlp.instances[0].options['max_filesize'], 8 * GIB)
+        self.assertEqual(FakeYtDlp.instances[0].options['max_filesize'], 16 * GIB)
 
     @unittest.skipUnless(importlib.util.find_spec('yt_dlp'), 'optional video dependency is not installed')
     def test_real_ytdlp_content_length_skip_keeps_size_error_without_reading_large_body(self):

@@ -270,7 +270,7 @@ class ComicSyncStateTests(unittest.TestCase):
         self.assertIsNone(self.read())
         result = db.initialize_database(self.path)
         self.assertEqual("15", result["previous_schema_version"])
-        self.assertEqual("16", result["schema_version"])
+        self.assertEqual(db.SCHEMA_VERSION, result["schema_version"])
         self.assertFalse(db.initialize_database(self.path)["migrated"])
         self.assertIsNone(self.read())
         with closing(db.connect(self.path)) as connection:

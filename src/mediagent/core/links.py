@@ -17,7 +17,8 @@ from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, urljoin, urlparse, urlunparse
 from urllib.parse import ParseResult
 
-from mediagent.core.http import HttpResponse, UrllibHttpClient
+from mediagent.core.http import HttpResponse, StreamDownloadResult, UrllibHttpClient
+from mediagent.core.intake_policy import DownloadPolicy
 from mediagent.core.storage import extension_from_mime, safe_storage_segment
 from mediagent.platforms.instagram import links as instagram_links
 from mediagent.platforms.pixiv import links as pixiv_links
@@ -105,6 +106,22 @@ class LinkSafetyPolicy:
     timeout_seconds: float = 30.0
     max_html_bytes: int = 1024 * 1024
     max_media_bytes: int = 1024 * 1024 * 1024
+    download_policy: DownloadPolicy | None = None
+
+    def limit_for(
+        self,
+        media_type: str | None = None,
+        *,
+        mime_type: str | None = None,
+        provider: str | None = None,
+    ) -> int:
+        if self.download_policy is not None:
+            return self.download_policy.limit_for(
+                media_type,
+                mime_type=mime_type,
+                provider=provider,
+            )
+        return self.max_media_bytes
 
 
 @dataclass(frozen=True)
@@ -1511,16 +1528,18 @@ class DirectMediaResolver(Resolver):
             )
         content_type = clean_mime(header_value(response.headers, "content-type"))
         size_bytes = int_header(response.headers, "content-length")
-        if size_bytes is not None and size_bytes > request.policy.max_media_bytes:
+        path_suffix = Path(urlparse(final_url).path).suffix.lower()
+        inferred_type = ALLOWED_MEDIA_MIME_TYPES.get(content_type) or ("video" if path_suffix == ".mov" else None)
+        media_limit = request.policy.limit_for(inferred_type, mime_type=content_type, provider=origin_source)
+        if size_bytes is not None and size_bytes > media_limit:
             return skipped_resolution(
                 original_url=raw_url,
                 normalized_url=safe_url.normalized_url,
                 resolver=resolver_name,
                 skip_reason="too_large",
                 origin_source=origin_source,
-                details={"size_bytes": size_bytes, "max_media_bytes": request.policy.max_media_bytes},
+                details={"size_bytes": size_bytes, "max_media_bytes": media_limit},
             )
-        path_suffix = Path(urlparse(final_url).path).suffix.lower()
         warnings: list[str] = []
         if content_type in ALLOWED_MEDIA_MIME_TYPES:
             mime_type = content_type
@@ -1796,6 +1815,49 @@ def fetch_follow_redirects(
         if url_validator is not None:
             url_validator(final_url)
         return response, final_url
+    raise URLSafetyError("too_many_redirects", "URL exceeded the redirect limit.")
+
+
+def stream_download_follow_redirects(
+    url: str,
+    destination: Path,
+    *,
+    request: ResolveRequest,
+    max_bytes: int,
+    headers: dict[str, str] | None = None,
+    url_validator: Callable[[str], Any] | None = None,
+    resume_from: int = 0,
+    progress_callback: Callable[[int, int | None], None] | None = None,
+) -> tuple[StreamDownloadResult, str]:
+    """Stream a URL to disk while validating every redirect hop safely."""
+
+    current_url = url
+    client = request.http_client or UrllibHttpClient()
+    for redirect_count in range(request.policy.max_redirects + 1):
+        if url_validator is not None:
+            url_validator(current_url)
+        safe = validate_url_safety(current_url, host_resolver=request.host_resolver)
+        result = client.stream_to_file(
+            safe.normalized_url,
+            destination,
+            headers=headers or {},
+            timeout=request.policy.timeout_seconds,
+            max_bytes=max_bytes,
+            resume_from=resume_from,
+            progress_callback=progress_callback,
+        )
+        if result.status_code in (301, 302, 303, 307, 308):
+            if redirect_count >= request.policy.max_redirects:
+                raise URLSafetyError("too_many_redirects", "URL exceeded the redirect limit.")
+            location = header_value(result.headers, "location")
+            if not location:
+                raise URLSafetyError("missing_redirect_location", "Redirect response did not include Location.")
+            current_url = urljoin(safe.normalized_url, location)
+            continue
+        final_url = result.url or safe.normalized_url
+        if url_validator is not None:
+            url_validator(final_url)
+        return result, final_url
     raise URLSafetyError("too_many_redirects", "URL exceeded the redirect limit.")
 
 
