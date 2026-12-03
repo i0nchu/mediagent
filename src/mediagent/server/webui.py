@@ -439,7 +439,7 @@ WEBUI_HTML = """<!doctype html>
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(15, 23, 42, 0.32);
+      background: rgba(15, 23, 42, 0.36);
       backdrop-filter: blur(4px);
       display: none;
       place-items: center;
@@ -482,6 +482,213 @@ WEBUI_HTML = """<!doctype html>
     }
     .check-pill input { accent-color: var(--accent); }
     .storage-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+
+    /* Asset Library Grid & Filters */
+    .filter-bar {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      padding: 12px 14px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: var(--shadow-sm);
+    }
+    .filter-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .batch-bar {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      background: var(--accent-soft);
+      border: 1px solid rgba(37, 99, 235, 0.22);
+      border-radius: var(--radius-md);
+      padding: 10px 14px;
+      margin-bottom: 14px;
+    }
+    .batch-bar.open { display: flex; }
+    .asset-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+      gap: 14px;
+    }
+    .asset-card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      cursor: pointer;
+      transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+      box-shadow: var(--shadow-sm);
+      position: relative;
+    }
+    .asset-card:hover { box-shadow: var(--shadow-md); }
+    .asset-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.18); }
+    .asset-thumb-wrap {
+      aspect-ratio: 1 / 1;
+      background: var(--well);
+      display: grid;
+      place-items: center;
+      position: relative;
+      overflow: hidden;
+    }
+    .asset-thumb-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .asset-fallback {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 0.78rem;
+    }
+    .asset-fallback svg { width: 32px; height: 32px; opacity: 0.6; }
+    .asset-badge {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      background: rgba(23, 25, 28, 0.72);
+      color: #fff;
+      font-size: 0.7rem;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 6px;
+      backdrop-filter: blur(4px);
+    }
+    .asset-select-box {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.92);
+      border: 1.5px solid #cbd5e1;
+      display: none;
+      place-items: center;
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: #fff;
+    }
+    .select-mode .asset-select-box { display: grid; }
+    .asset-card.selected .asset-select-box { background: var(--accent); border-color: var(--accent); }
+    .asset-card-foot { padding: 10px 12px; }
+    .asset-card-name {
+      font-size: 0.84rem;
+      font-weight: 550;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .asset-card-meta {
+      font-size: 0.74rem;
+      color: var(--muted);
+      margin-top: 2px;
+      display: flex;
+      justify-content: space-between;
+      font-variant-numeric: tabular-nums;
+    }
+    .list-thumb {
+      width: 44px;
+      height: 44px;
+      border-radius: 8px;
+      background: var(--well);
+      overflow: hidden;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      color: var(--muted);
+    }
+    .list-thumb img { width: 100%; height: 100%; object-fit: cover; }
+    .load-more-wrap { display: flex; justify-content: center; margin-top: 18px; }
+
+    /* Lightbox */
+    .lightbox {
+      background: var(--surface);
+      border-radius: 20px;
+      max-width: 960px;
+      width: 100%;
+      max-height: 88vh;
+      display: grid;
+      grid-template-columns: 1fr 300px;
+      overflow: hidden;
+      box-shadow: 0 28px 64px rgba(15, 23, 42, 0.28);
+    }
+    .lightbox-stage {
+      background: #121418;
+      display: grid;
+      place-items: center;
+      position: relative;
+      min-height: 360px;
+      max-height: 88vh;
+      padding: 20px;
+    }
+    .lightbox-stage img, .lightbox-stage video {
+      max-width: 100%;
+      max-height: 78vh;
+      border-radius: 10px;
+      object-fit: contain;
+    }
+    .lightbox-stage audio { width: min(360px, 90%); }
+    .lightbox-nav {
+      position: absolute;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 36px;
+      height: 36px;
+      border-radius: 999px;
+      border: none;
+      background: rgba(255, 255, 255, 0.16);
+      color: #fff;
+      font-size: 1.2rem;
+      cursor: pointer;
+    }
+    .lightbox-nav:hover { background: rgba(255, 255, 255, 0.28); }
+    .lightbox-nav.prev { left: 12px; }
+    .lightbox-nav.next { right: 12px; }
+    .lightbox-side {
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      overflow-y: auto;
+      border-left: 1px solid var(--line);
+    }
+    .lb-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+    .lb-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: var(--well);
+      font-size: 0.78rem;
+    }
+    .lb-tag button {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 0 2px;
+      font-size: 0.82rem;
+    }
+    .lb-kv { font-size: 0.82rem; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+    .lb-actions { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
+    @media (max-width: 780px) {
+      .lightbox { grid-template-columns: 1fr; max-height: 92vh; overflow-y: auto; }
+      .lightbox-stage { min-height: 260px; }
+      .lightbox-side { border-left: none; border-top: 1px solid var(--line); }
+    }
 
     /* Toast */
     .toast {
@@ -633,17 +840,60 @@ WEBUI_HTML = """<!doctype html>
       <!-- Library View -->
       <section class="view" id="view-library">
         <div class="stage-head">
-          <h1>媒體庫</h1>
-          <div class="seg" id="asset-filter-seg">
-            <button class="active" data-removed="false" type="button">現存</button>
-            <button data-removed="true" type="button">含已移除</button>
+          <div style="display:flex; align-items:center; gap:10px;">
+            <h1>媒體庫</h1>
+            <span class="tag-chip" id="asset-total-chip">0</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <button class="btn" id="toggle-select-btn" type="button">多選</button>
+            <div class="seg" id="asset-layout-seg">
+              <button class="active" data-layout="grid" type="button">網格</button>
+              <button data-layout="list" type="button">清單</button>
+            </div>
           </div>
         </div>
-        <div class="toolbar-card">
-          <input class="field grow" id="asset-query" type="text" placeholder="搜尋檔名或標籤" />
-          <button class="btn" id="refresh-assets-btn" type="button">搜尋</button>
+
+        <div class="filter-bar">
+          <div class="filter-row">
+            <input class="field" style="flex:1; min-width:160px;" id="asset-query" type="text" placeholder="搜尋檔名或標籤" />
+            <select class="field" id="asset-platform-filter">
+              <option value="">全部來源</option>
+            </select>
+            <select class="field" id="asset-sort">
+              <option value="newest">最新</option>
+              <option value="oldest">最舊</option>
+              <option value="largest">最大</option>
+              <option value="name">檔名</option>
+            </select>
+            <button class="btn" id="refresh-assets-btn" type="button">搜尋</button>
+          </div>
+          <div class="filter-row" style="justify-content:space-between;">
+            <div class="seg" id="asset-type-seg">
+              <button class="active" data-type="" type="button">全部</button>
+              <button data-type="image" type="button">圖片</button>
+              <button data-type="video" type="button">影片</button>
+              <button data-type="comic" type="button">漫畫</button>
+              <button data-type="audio" type="button">音訊</button>
+            </div>
+            <div class="seg" id="asset-filter-seg">
+              <button class="active" data-state="active" type="button">現存</button>
+              <button data-state="removed" type="button">已移除</button>
+            </div>
+          </div>
         </div>
-        <div class="list-card" id="assets-list"></div>
+
+        <div class="batch-bar" id="batch-bar">
+          <strong id="batch-count" style="font-size:0.86rem;">已選 0 筆</strong>
+          <input class="field" id="batch-tag-input" type="text" placeholder="輸入標籤" style="width:140px; background:#fff;" />
+          <button class="btn primary" id="batch-tag-btn" type="button">加標籤</button>
+          <button class="btn danger-icon" id="batch-remove-btn" type="button">移除</button>
+          <button class="btn ghost" id="batch-clear-btn" type="button" style="margin-left:auto;">取消</button>
+        </div>
+
+        <div id="assets-container"></div>
+        <div class="load-more-wrap" id="assets-load-more-wrap" style="display:none;">
+          <button class="btn" id="assets-load-more-btn" type="button">載入更多</button>
+        </div>
       </section>
 
       <!-- Providers View -->
@@ -672,10 +922,70 @@ WEBUI_HTML = """<!doctype html>
     </div>
   </div>
 
+  <!-- Asset Lightbox -->
+  <div class="modal-backdrop" id="asset-lightbox">
+    <div class="lightbox" role="dialog" aria-modal="true" aria-label="資產預覽">
+      <div class="lightbox-stage">
+        <button class="lightbox-nav prev" id="lb-prev-btn" type="button" aria-label="上一筆">‹</button>
+        <div id="lb-media-slot" style="width:100%; display:grid; place-items:center;"></div>
+        <button class="lightbox-nav next" id="lb-next-btn" type="button" aria-label="下一筆">›</button>
+      </div>
+      <div class="lightbox-side">
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px;">
+          <div id="lb-title" style="font-weight:650; font-size:0.95rem; word-break:break-all;"></div>
+          <button class="btn icon-only ghost" id="lb-close-btn" type="button" aria-label="關閉">✕</button>
+        </div>
+        <div class="lb-kv" id="lb-meta"></div>
+        <div>
+          <div class="lb-tags" id="lb-tags"></div>
+          <div style="display:flex; gap:6px; margin-top:8px;">
+            <input class="field" id="lb-tag-input" type="text" placeholder="新增標籤" style="flex:1;" />
+            <button class="btn" id="lb-tag-add-btn" type="button">加入</button>
+          </div>
+        </div>
+        <div class="lb-actions" id="lb-actions"></div>
+      </div>
+    </div>
+  </div>
+
   <div class="toast" id="toast"></div>
 
   <script>
-    const state = { jobStatus: "", includeRemoved: false, multiMode: false };
+    const state = {
+      jobStatus: "",
+      multiMode: false,
+      assetState: "active",
+      assetType: "",
+      assetPlatform: "",
+      assetSort: "newest",
+      assetLayout: "grid",
+      assetOffset: 0,
+      assetHasMore: false,
+      assets: [],
+      selectMode: false,
+      selectedIds: new Set(),
+      lightboxIndex: -1,
+    };
+
+    function formatBytes(n) {
+      const b = Number(n || 0);
+      if (!b) return "—";
+      if (b < 1024) return `${b} B`;
+      if (b < 1024 ** 2) return `${(b / 1024).toFixed(1)} KB`;
+      if (b < 1024 ** 3) return `${(b / (1024 ** 2)).toFixed(1)} MB`;
+      return `${(b / (1024 ** 3)).toFixed(2)} GB`;
+    }
+
+    function typeLabel(t) {
+      return { image: "圖片", video: "影片", comic: "漫畫", audio: "音訊" }[t] || "檔案";
+    }
+
+    function typeSvg(t) {
+      if (t === "video") return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><polygon points="5 3 19 12 5 21 5 3"/></svg>`;
+      if (t === "comic") return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`;
+      if (t === "audio") return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`;
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>`;
+    }
 
     function toast(msg) {
       const el = document.getElementById("toast");
@@ -889,52 +1199,257 @@ WEBUI_HTML = """<!doctype html>
       `).join("");
     }
 
-    async function loadAssets() {
-      const q = document.getElementById("asset-query").value.trim();
-      const qs = new URLSearchParams({ include_removed: state.includeRemoved ? "true" : "false" });
-      if (q) qs.set("query", q);
-      const data = await api(`/api/assets?${qs.toString()}`);
-      const el = document.getElementById("assets-list");
-      const items = data.assets || [];
+    function updateBatchBar() {
+      const bar = document.getElementById("batch-bar");
+      const n = state.selectedIds.size;
+      document.getElementById("batch-count").textContent = `已選 ${n} 筆`;
+      bar.classList.toggle("open", state.selectMode && n > 0);
+      document.getElementById("toggle-select-btn").classList.toggle("primary", state.selectMode);
+    }
+
+    function renderAssets() {
+      const container = document.getElementById("assets-container");
+      const items = state.assets;
       if (!items.length) {
-        el.innerHTML = `
-          <div class="empty">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
-            <div>尚無媒體項目</div>
+        container.innerHTML = `
+          <div class="list-card">
+            <div class="empty">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+              <div>尚無符合的項目</div>
+            </div>
           </div>`;
         return;
       }
-      el.innerHTML = items.map(a => `
-        <div class="list-row">
-          <span class="dot ${a.lifecycle_state === "removed" ? "idle" : "ok"}"></span>
-          <span class="tag-chip">${esc(a.media_type || "file")}</span>
-          <div class="row-main">
-            <div class="row-title">${esc(a.filename || a.asset_id)}</div>
-            <div class="row-sub">${esc((a.tags || []).join(" · ") || a.asset_id)}</div>
-          </div>
-          <div class="row-actions">
-            ${a.lifecycle_state === "removed"
-              ? `<button class="btn" data-restore-asset="${esc(a.asset_id)}">還原</button>`
-              : `<button class="btn danger-icon" data-remove-asset="${esc(a.asset_id)}">移除</button>`
-            }
-          </div>
-        </div>
-      `).join("");
-      el.querySelectorAll("[data-remove-asset]").forEach(b => b.addEventListener("click", async () => {
-        if (!confirm("確定移除？系統會保留墓碑紀錄，不會重複抓回。")) return;
-        await api(`/api/assets/${b.dataset.removeAsset}/remove`, {
+
+      if (state.assetLayout === "grid") {
+        container.innerHTML = `<div class="asset-grid ${state.selectMode ? "select-mode" : ""}">${items.map((a, idx) => {
+          const sel = state.selectedIds.has(a.asset_id);
+          const badge = a.media_type !== "image" ? `<span class="asset-badge">${typeLabel(a.media_type)}</span>` : "";
+          const thumbHtml = a.thumbnail_url
+            ? `<img loading="lazy" src="${esc(a.thumbnail_url)}" alt="" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
+               <div class="asset-fallback" style="display:none;">${typeSvg(a.media_type)}<span>${typeLabel(a.media_type)}</span></div>`
+            : `<div class="asset-fallback">${typeSvg(a.media_type)}<span>${typeLabel(a.media_type)}</span></div>`;
+          return `
+            <div class="asset-card ${sel ? "selected" : ""}" data-asset-idx="${idx}" data-asset-id="${esc(a.asset_id)}">
+              <div class="asset-thumb-wrap">
+                ${thumbHtml}
+                ${badge}
+                <span class="asset-select-box">${sel ? "✓" : ""}</span>
+              </div>
+              <div class="asset-card-foot">
+                <div class="asset-card-name" title="${esc(a.filename)}">${esc(a.filename)}</div>
+              </div>
+            </div>`;
+        }).join("")}</div>`;
+      } else {
+        container.innerHTML = `<div class="list-card">${items.map((a, idx) => {
+          const sel = state.selectedIds.has(a.asset_id);
+          const thumbHtml = a.thumbnail_url
+            ? `<img loading="lazy" src="${esc(a.thumbnail_url)}" alt="" onerror="this.remove();" />`
+            : typeSvg(a.media_type);
+          return `
+            <div class="list-row" data-asset-idx="${idx}" data-asset-id="${esc(a.asset_id)}" style="cursor:pointer;">
+              ${state.selectMode ? `<input type="checkbox" ${sel ? "checked" : ""} />` : ""}
+              <div class="list-thumb">${thumbHtml}</div>
+              <div class="row-main">
+                <div class="row-title">${esc(a.filename)}</div>
+                <div class="row-sub">
+                  <span>${typeLabel(a.media_type)}</span>
+                  <span>${esc(a.platform)}</span>
+                  <span>${formatBytes(a.size_bytes)}</span>
+                  ${a.tags.length ? `<span>${esc(a.tags.slice(0, 3).join(" · "))}</span>` : ""}
+                </div>
+              </div>
+              <div class="row-actions">
+                ${a.lifecycle_state === "removed"
+                  ? `<button class="btn" data-quick-restore="${esc(a.asset_id)}">還原</button>`
+                  : `<button class="btn danger-icon" data-quick-remove="${esc(a.asset_id)}">移除</button>`
+                }
+              </div>
+            </div>`;
+        }).join("")}</div>`;
+      }
+
+      container.querySelectorAll("[data-asset-idx]").forEach(el => {
+        el.addEventListener("click", ev => {
+          if (ev.target.closest("[data-quick-remove]") || ev.target.closest("[data-quick-restore]")) return;
+          const idx = Number(el.dataset.assetIdx);
+          const aid = el.dataset.assetId;
+          if (state.selectMode) {
+            if (state.selectedIds.has(aid)) state.selectedIds.delete(aid);
+            else state.selectedIds.add(aid);
+            updateBatchBar();
+            renderAssets();
+          } else {
+            openLightbox(idx);
+          }
+        });
+      });
+
+      container.querySelectorAll("[data-quick-remove]").forEach(b => b.addEventListener("click", async ev => {
+        ev.stopPropagation();
+        if (!confirm("確定移除？此項目之後不會重複抓回。")) return;
+        await api(`/api/assets/${b.dataset.quickRemove}/remove`, {
           method: "POST",
           body: JSON.stringify({ reason: "webui_remove" }),
         });
-        toast("已移除（已記墓碑）");
-        await loadAssets();
+        toast("已移除");
+        await loadAssets(false);
       }));
-      el.querySelectorAll("[data-restore-asset]").forEach(b => b.addEventListener("click", async () => {
-        await api(`/api/assets/${b.dataset.restoreAsset}/restore`, { method: "POST" });
+      container.querySelectorAll("[data-quick-restore]").forEach(b => b.addEventListener("click", async ev => {
+        ev.stopPropagation();
+        await api(`/api/assets/${b.dataset.quickRestore}/restore`, { method: "POST" });
         toast("已還原");
-        await loadAssets();
+        await loadAssets(false);
       }));
     }
+
+    async function loadAssets(append = false) {
+      if (!append) state.assetOffset = 0;
+      const q = document.getElementById("asset-query").value.trim();
+      const qs = new URLSearchParams({
+        state: state.assetState,
+        sort: state.assetSort,
+        limit: "48",
+        offset: String(state.assetOffset),
+      });
+      if (q) qs.set("query", q);
+      if (state.assetType) qs.set("media_type", state.assetType);
+      if (state.assetPlatform) qs.set("platform", state.assetPlatform);
+      const data = await api(`/api/assets?${qs.toString()}`);
+
+      const pfSelect = document.getElementById("asset-platform-filter");
+      const currentPf = state.assetPlatform;
+      const platforms = (data.facets && data.facets.platforms) || [];
+      pfSelect.innerHTML = `<option value="">全部來源</option>` + platforms.map(
+        p => `<option value="${esc(p)}" ${p === currentPf ? "selected" : ""}>${esc(p)}</option>`
+      ).join("");
+
+      state.assets = append ? state.assets.concat(data.assets || []) : (data.assets || []);
+      state.assetOffset = state.assets.length;
+      state.assetHasMore = Boolean(data.has_more);
+      document.getElementById("asset-total-chip").textContent = String(data.total ?? state.assets.length);
+      document.getElementById("assets-load-more-wrap").style.display = state.assetHasMore ? "flex" : "none";
+      renderAssets();
+    }
+
+    function openLightbox(idx) {
+      if (idx < 0 || idx >= state.assets.length) return;
+      state.lightboxIndex = idx;
+      const a = state.assets[idx];
+      const slot = document.getElementById("lb-media-slot");
+      if (a.lifecycle_state === "removed") {
+        slot.innerHTML = `<div class="asset-fallback" style="color:#cbd5e1;">${typeSvg(a.media_type)}<span>已移除</span></div>`;
+      } else if (a.preview_kind === "image" && a.media_url) {
+        slot.innerHTML = `<img src="${esc(a.media_url)}" alt="${esc(a.filename)}" />`;
+      } else if (a.preview_kind === "video" && a.media_url) {
+        slot.innerHTML = `<video controls playsinline src="${esc(a.media_url)}"></video>`;
+      } else if (a.preview_kind === "audio" && a.media_url) {
+        slot.innerHTML = `<div style="display:flex;flex-direction:column;align-items:center;gap:14px;width:100%;color:#cbd5e1;">${typeSvg("audio")}<audio controls src="${esc(a.media_url)}"></audio></div>`;
+      } else if (a.preview_kind === "comic") {
+        slot.innerHTML = a.thumbnail_url
+          ? `<div style="display:flex;flex-direction:column;align-items:center;gap:10px;"><img src="${esc(a.thumbnail_url)}" alt="" onerror="this.remove();" /><span class="tag-chip">漫畫封面 (.cbz)</span></div>`
+          : `<div class="asset-fallback" style="color:#cbd5e1;">${typeSvg("comic")}<span>漫畫封存 (.cbz)</span></div>`;
+      } else {
+        slot.innerHTML = `<div class="asset-fallback" style="color:#cbd5e1;">${typeSvg(a.media_type)}<span>此格式不支援線上預覽</span></div>`;
+      }
+
+      document.getElementById("lb-title").textContent = a.filename;
+      document.getElementById("lb-meta").innerHTML = `
+        <div>類型：${typeLabel(a.media_type)} · 來源：${esc(a.platform)}</div>
+        <div>大小：${formatBytes(a.size_bytes)}</div>
+        ${a.author_name ? `<div>作者：${esc(a.author_name)}</div>` : ""}
+        ${a.source_url ? `<div><a href="${esc(a.source_url)}" target="_blank" rel="noreferrer" style="color:var(--accent);">開啟原始連結</a></div>` : ""}
+      `;
+
+      const tagsEl = document.getElementById("lb-tags");
+      tagsEl.innerHTML = (a.tags || []).map(t => `
+        <span class="lb-tag">${esc(t)}<button type="button" data-rm-tag="${esc(t)}">×</button></span>
+      `).join("") || `<span style="font-size:0.8rem; color:var(--muted);">尚無標籤</span>`;
+      tagsEl.querySelectorAll("[data-rm-tag]").forEach(btn => btn.addEventListener("click", async () => {
+        await api(`/api/assets/${a.asset_id}/tags`, {
+          method: "PATCH",
+          body: JSON.stringify({ remove: [btn.dataset.rmTag] }),
+        });
+        toast("已移除標籤");
+        await loadAssets(false);
+        const nextIdx = state.assets.findIndex(item => item.asset_id === a.asset_id);
+        if (nextIdx >= 0) openLightbox(nextIdx);
+      }));
+
+      const actionsEl = document.getElementById("lb-actions");
+      actionsEl.innerHTML = `
+        ${a.media_url ? `<a class="btn" href="${esc(a.media_url)}?download=1" style="text-decoration:none;">下載原檔</a>` : ""}
+        ${a.lifecycle_state === "removed"
+          ? `<button class="btn primary" id="lb-restore-btn" type="button">還原</button>`
+          : `<button class="btn danger-icon" id="lb-remove-btn" type="button">移除</button>`
+        }
+      `;
+      const rmBtn = document.getElementById("lb-remove-btn");
+      if (rmBtn) rmBtn.addEventListener("click", async () => {
+        if (!confirm("確定移除？此項目之後不會重複抓回。")) return;
+        await api(`/api/assets/${a.asset_id}/remove`, {
+          method: "POST",
+          body: JSON.stringify({ reason: "webui_remove" }),
+        });
+        closeLightbox();
+        toast("已移除");
+        await loadAssets(false);
+      });
+      const rstBtn = document.getElementById("lb-restore-btn");
+      if (rstBtn) rstBtn.addEventListener("click", async () => {
+        await api(`/api/assets/${a.asset_id}/restore`, { method: "POST" });
+        closeLightbox();
+        toast("已還原");
+        await loadAssets(false);
+      });
+
+      document.getElementById("asset-lightbox").classList.add("open");
+    }
+
+    function closeLightbox() {
+      document.getElementById("asset-lightbox").classList.remove("open");
+      document.getElementById("lb-media-slot").innerHTML = "";
+      state.lightboxIndex = -1;
+    }
+
+    document.getElementById("lb-close-btn").addEventListener("click", closeLightbox);
+    document.getElementById("asset-lightbox").addEventListener("click", ev => {
+      if (ev.target.id === "asset-lightbox") closeLightbox();
+    });
+    document.getElementById("lb-prev-btn").addEventListener("click", () => {
+      if (state.lightboxIndex > 0) openLightbox(state.lightboxIndex - 1);
+    });
+    document.getElementById("lb-next-btn").addEventListener("click", () => {
+      if (state.lightboxIndex >= 0 && state.lightboxIndex < state.assets.length - 1) openLightbox(state.lightboxIndex + 1);
+    });
+    document.addEventListener("keydown", ev => {
+      if (state.lightboxIndex < 0) return;
+      if (ev.key === "Escape") closeLightbox();
+      if (ev.key === "ArrowLeft" && state.lightboxIndex > 0) openLightbox(state.lightboxIndex - 1);
+      if (ev.key === "ArrowRight" && state.lightboxIndex < state.assets.length - 1) openLightbox(state.lightboxIndex + 1);
+    });
+
+    async function addLightboxTag() {
+      if (state.lightboxIndex < 0) return;
+      const input = document.getElementById("lb-tag-input");
+      const val = input.value.trim();
+      if (!val) return;
+      const a = state.assets[state.lightboxIndex];
+      await api(`/api/assets/${a.asset_id}/tags`, {
+        method: "PATCH",
+        body: JSON.stringify({ add: [val] }),
+      });
+      input.value = "";
+      toast("已新增標籤");
+      await loadAssets(false);
+      const nextIdx = state.assets.findIndex(item => item.asset_id === a.asset_id);
+      if (nextIdx >= 0) openLightbox(nextIdx);
+    }
+    document.getElementById("lb-tag-add-btn").addEventListener("click", addLightboxTag);
+    document.getElementById("lb-tag-input").addEventListener("keydown", ev => {
+      if (ev.key === "Enter") addLightboxTag();
+    });
 
     async function submitJobs() {
       const raw = state.multiMode
@@ -965,10 +1480,73 @@ WEBUI_HTML = """<!doctype html>
 
     document.getElementById("asset-filter-seg").querySelectorAll("button").forEach(btn => {
       btn.addEventListener("click", () => {
-        state.includeRemoved = btn.dataset.removed === "true";
+        state.assetState = btn.dataset.state;
         document.querySelectorAll("#asset-filter-seg button").forEach(b => b.classList.toggle("active", b === btn));
-        loadAssets();
+        loadAssets(false);
       });
+    });
+
+    document.getElementById("asset-type-seg").querySelectorAll("button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.assetType = btn.dataset.type;
+        document.querySelectorAll("#asset-type-seg button").forEach(b => b.classList.toggle("active", b === btn));
+        loadAssets(false);
+      });
+    });
+
+    document.getElementById("asset-layout-seg").querySelectorAll("button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.assetLayout = btn.dataset.layout;
+        document.querySelectorAll("#asset-layout-seg button").forEach(b => b.classList.toggle("active", b === btn));
+        renderAssets();
+      });
+    });
+
+    document.getElementById("asset-platform-filter").addEventListener("change", ev => {
+      state.assetPlatform = ev.target.value;
+      loadAssets(false);
+    });
+    document.getElementById("asset-sort").addEventListener("change", ev => {
+      state.assetSort = ev.target.value;
+      loadAssets(false);
+    });
+    document.getElementById("assets-load-more-btn").addEventListener("click", () => loadAssets(true));
+
+    document.getElementById("toggle-select-btn").addEventListener("click", () => {
+      state.selectMode = !state.selectMode;
+      if (!state.selectMode) state.selectedIds.clear();
+      updateBatchBar();
+      renderAssets();
+    });
+    document.getElementById("batch-clear-btn").addEventListener("click", () => {
+      state.selectedIds.clear();
+      state.selectMode = false;
+      updateBatchBar();
+      renderAssets();
+    });
+    document.getElementById("batch-tag-btn").addEventListener("click", async () => {
+      const tag = document.getElementById("batch-tag-input").value.trim();
+      if (!tag || !state.selectedIds.size) return;
+      await api("/api/assets/batch", {
+        method: "POST",
+        body: JSON.stringify({ action: "tag", asset_ids: Array.from(state.selectedIds), add_tags: [tag] }),
+      });
+      document.getElementById("batch-tag-input").value = "";
+      toast("已批次加標籤");
+      await loadAssets(false);
+    });
+    document.getElementById("batch-remove-btn").addEventListener("click", async () => {
+      if (!state.selectedIds.size) return;
+      if (!confirm(`確定移除 ${state.selectedIds.size} 筆？之後不會重複抓回。`)) return;
+      await api("/api/assets/batch", {
+        method: "POST",
+        body: JSON.stringify({ action: "remove", asset_ids: Array.from(state.selectedIds), reason: "webui_batch_remove" }),
+      });
+      state.selectedIds.clear();
+      state.selectMode = false;
+      updateBatchBar();
+      toast("已批次移除");
+      await loadAssets(false);
     });
 
     document.getElementById("add-sub-btn").addEventListener("click", async () => {
@@ -988,9 +1566,9 @@ WEBUI_HTML = """<!doctype html>
       } catch (e) { toast(e.message); }
     });
 
-    document.getElementById("refresh-assets-btn").addEventListener("click", loadAssets);
+    document.getElementById("refresh-assets-btn").addEventListener("click", () => loadAssets(false));
     document.getElementById("asset-query").addEventListener("keydown", e => {
-      if (e.key === "Enter") loadAssets();
+      if (e.key === "Enter") loadAssets(false);
     });
 
     document.getElementById("complete-setup-btn").addEventListener("click", async () => {

@@ -8,13 +8,14 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from mediagent.core import db, intake_jobs, providers, subscriptions
 from mediagent.core.intake_policy import DownloadPolicy
 from mediagent.core.tooling import ToolContext
+from mediagent.server import asset_media
 from mediagent.server.worker import BackgroundWorker
 from mediagent.tools.defaults import create_default_registry
 
@@ -47,6 +48,19 @@ class ConfigureProviderPayload(BaseModel):
 
 
 class RemoveAssetPayload(BaseModel):
+    reason: str | None = None
+
+
+class UpdateAssetTagsPayload(BaseModel):
+    add: list[str] = Field(default_factory=list)
+    remove: list[str] = Field(default_factory=list)
+
+
+class BatchAssetsPayload(BaseModel):
+    action: str = Field(..., pattern="^(tag|remove|restore)$")
+    asset_ids: list[str] = Field(..., min_length=1, max_length=100)
+    add_tags: list[str] = Field(default_factory=list)
+    remove_tags: list[str] = Field(default_factory=list)
     reason: str | None = None
 
 
@@ -334,22 +348,139 @@ def create_app(
             raise HTTPException(status_code=status_code, detail={"code": exc.code, "message": str(exc)}) from None
         return {"provider": updated}
 
-    # --- Assets & Tombstone-Backed Removal ---
+    # --- Assets, Safe Previews, Filtering & Tombstone-Backed Governance ---
     @app.get("/api/assets")
     async def api_list_assets(
         query: str | None = Query(default=None),
+        media_type: str | None = Query(default=None),
+        platform: str | None = Query(default=None),
+        tag: str | None = Query(default=None),
+        state: str | None = Query(default=None),
         include_removed: bool = Query(default=False),
-        limit: int = Query(default=50, ge=1, le=200),
+        sort: str = Query(default="newest"),
+        limit: int = Query(default=48, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
+        resolved_state = state if state else ("all" if include_removed else "active")
+        return asset_media.query_assets(
+            db_path,
+            query=query,
+            media_type=media_type,
+            platform=platform,
+            tag=tag,
+            state=resolved_state,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+
+    @app.get("/api/assets/{asset_id}/thumbnail")
+    async def api_asset_thumbnail(asset_id: str) -> FileResponse:
+        try:
+            thumb_path, mime_type = asset_media.get_or_create_thumbnail(
+                db_path, library_dir, data_dir, asset_id
+            )
+        except asset_media.AssetMediaError as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail={"code": exc.code, "message": str(exc)},
+            ) from None
+        return FileResponse(
+            path=thumb_path,
+            media_type=mime_type,
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
+
+    @app.get("/api/assets/{asset_id}/media")
+    async def api_asset_media(
+        asset_id: str,
+        request: Request,
+        download: bool = Query(default=False),
+    ) -> StreamingResponse:
+        try:
+            info = asset_media.resolve_safe_asset_file(db_path, library_dir, asset_id, require_active=True)
+            total = int(info["size_bytes"])
+            byte_range = asset_media.parse_byte_range(request.headers.get("range"), total)
+        except asset_media.AssetMediaError as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail={"code": exc.code, "message": str(exc)},
+            ) from None
+
+        safe_name = str(info["filename"]).replace('"', "").replace("\r", "").replace("\n", "")
+        disposition = "attachment" if download else "inline"
+        base_headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+            "Cache-Control": "private, max-age=300",
+        }
+        if byte_range is None:
+            return StreamingResponse(
+                asset_media.iter_file_range(info["path"], 0, max(0, total - 1)) if total > 0 else iter(()),
+                status_code=200,
+                media_type=str(info["mime_type"]),
+                headers={**base_headers, "Content-Length": str(total)},
+            )
+        start, end = byte_range
+        length = end - start + 1
+        return StreamingResponse(
+            asset_media.iter_file_range(info["path"], start, end),
+            status_code=206,
+            media_type=str(info["mime_type"]),
+            headers={
+                **base_headers,
+                "Content-Range": f"bytes {start}-{end}/{total}",
+                "Content-Length": str(length),
+            },
+        )
+
+    @app.patch("/api/assets/{asset_id}/tags")
+    async def api_update_asset_tags(asset_id: str, payload: UpdateAssetTagsPayload) -> dict[str, Any]:
         registry = create_default_registry()
-        payload: dict[str, Any] = {"limit": limit, "include_removed": include_removed}
-        if query:
-            payload["query"] = query
-        result = await registry.run("library.asset.search", payload, _tool_context("api-assets-list"))
+        result = await registry.run(
+            "library.asset.tags.update",
+            {"asset_id": asset_id, "add": payload.add, "remove": payload.remove},
+            _tool_context(f"api-tags-{asset_id[:8]}"),
+        )
         if not result.is_success:
             err = result.error
-            raise HTTPException(status_code=400, detail=err.to_dict() if err else {"code": "search_failed"})
+            status_code = 404 if (err and "not_found" in err.code) else 400
+            raise HTTPException(status_code=status_code, detail=err.to_dict() if err else {"code": "tags_failed"})
         return result.data
+
+    @app.post("/api/assets/batch")
+    async def api_batch_assets(payload: BatchAssetsPayload) -> dict[str, Any]:
+        registry = create_default_registry()
+        succeeded: list[str] = []
+        failed: list[dict[str, Any]] = []
+        for asset_id in payload.asset_ids:
+            if payload.action == "tag":
+                res = await registry.run(
+                    "library.asset.tags.update",
+                    {"asset_id": asset_id, "add": payload.add_tags, "remove": payload.remove_tags},
+                    _tool_context(f"api-batch-tag-{asset_id[:8]}"),
+                )
+            elif payload.action == "remove":
+                tool_input: dict[str, Any] = {"asset_id": asset_id}
+                if payload.reason:
+                    tool_input["reason"] = payload.reason
+                res = await registry.run(
+                    "library.asset.remove",
+                    tool_input,
+                    _tool_context(f"api-batch-rm-{asset_id[:8]}"),
+                )
+            else:
+                res = await registry.run(
+                    "library.asset.restore",
+                    {"asset_id": asset_id},
+                    _tool_context(f"api-batch-rst-{asset_id[:8]}"),
+                )
+            if res.is_success:
+                succeeded.append(asset_id)
+            else:
+                err = res.error
+                failed.append({"asset_id": asset_id, "code": err.code if err else "batch_failed"})
+        return {"action": payload.action, "succeeded": succeeded, "failed": failed}
 
     @app.post("/api/assets/{asset_id}/remove")
     async def api_remove_asset(asset_id: str, payload: RemoveAssetPayload | None = None) -> dict[str, Any]:
