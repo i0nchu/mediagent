@@ -4,10 +4,12 @@
 
 ## Purpose
 
-Mediagent is an open-source Python 3.12+ command-line media collector. It
-discovers, resolves, downloads, packages, deduplicates, and records media. It
-does not provide a gallery, reader, sharing UI, built-in scheduler, or a fixed
-deployment model.
+Mediagent is an open-source Python 3.12+ media collector with both a CLI and an
+optional single-process WebUI / background worker service. It discovers,
+resolves, downloads, packages, deduplicates, and records media, supports target
+subscriptions, explicit tombstone-backed media removal, and modular provider
+management. It is not a full photo gallery, comic reader, or social sharing app;
+external viewers (such as Immich) remain separate consumers.
 
 ## Workflow
 
@@ -24,18 +26,23 @@ deployment model.
 ## Architecture
 
 - `src/mediagent/core/`: shared contracts, database, storage, safety, identity,
-  retry, and lifecycle logic.
-- `src/mediagent/platforms/<provider>/`: provider APIs, authentication, parsing,
-  and provider-specific conversion.
+  unified download policy, subscriptions, retry, and lifecycle logic.
+- `src/mediagent/platforms/<provider>/`: modular provider adapters, APIs,
+  authentication, parsing, and provider-specific conversion.
 - `src/mediagent/tools/`: stable operations over core and provider adapters.
+- `src/mediagent/server/`: optional FastAPI WebUI, HTTP API, and single-process
+  background job/subscription worker (calling `core/` and `tools/` with a
+  single SQLite writer; no provider business logic).
 - `src/mediagent/cli.py`: thin human/automation facade; no provider business
   logic.
 - `tests/`: offline default coverage using fakes and fixtures.
 
-Keep provider differences out of shared pipelines. External viewers, catalogs,
-and cleanup selectors are CLI consumers; their APIs, credentials, policies,
-and schedulers stay in their own projects. Compatible output metadata is a file
-contract, not a runtime dependency.
+Keep provider differences out of shared pipelines; providers resolve sources
+while core enforces consistent intake, classification, and download policies.
+External viewers and catalogs remain decoupled CLI/filesystem consumers;
+compatible output metadata is a file contract, not a required runtime
+dependency, and any optional external-viewer integration must be explicit and
+opt-in.
 
 ## Safety
 
