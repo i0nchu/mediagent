@@ -57,6 +57,8 @@ jobs:
             dependencies: base
           - python: "3.12"
             dependencies: video
+          - python: "3.12"
+            dependencies: server
           - python: "3.13"
             dependencies: video
     steps:
@@ -75,6 +77,9 @@ jobs:
       - name: Install locked video dependencies
         if: matrix.dependencies == 'video'
         run: uv sync --locked --no-dev --extra video
+      - name: Install locked server dependencies
+        if: matrix.dependencies == 'server'
+        run: uv sync --locked --group dev --extra server
       - name: Run offline regression tests
         run: uv run --no-sync python -m unittest discover -s tests
       - name: Build distributions
