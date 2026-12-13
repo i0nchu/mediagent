@@ -88,7 +88,7 @@ def _asset_entries(
         clauses.append("le.id = ?")
         params.append(entry_id)
     if only_active:
-        clauses.append("ar.active = 1")
+        clauses.append("ar.active = 1 AND le.state = 'active'")
     where_sql = " AND ".join(clauses)
     return list(
         connection.execute(
@@ -105,7 +105,8 @@ def _asset_entries(
             LEFT JOIN media_files mf ON mf.library_entry_id = le.id
             WHERE {where_sql}
             GROUP BY le.id
-            ORDER BY ar.active DESC,
+            ORDER BY CASE WHEN le.state = 'active' THEN 0 ELSE 1 END,
+                     ar.active DESC,
                      CASE ar.representation_role
                          WHEN 'comic_archive' THEN 0
                          WHEN 'primary' THEN 1
@@ -189,6 +190,8 @@ def resolve_safe_asset_file(
 
     if entry is None:
         raise AssetMediaError("asset_file_missing", "No library file recorded for asset.", status_code=404)
+    if require_active and str(entry["entry_state"] or "") != "active":
+        raise AssetMediaError("asset_not_active", "Asset entry is not active.", status_code=404)
 
     resolved_file = _resolve_entry_candidate(entry, resolved_root)
 
@@ -385,12 +388,6 @@ def query_assets(
     if normalized_state not in {"active", "removed", "all"}:
         normalized_state = "active"
 
-    where_state = (
-        "a.state = 'active'"
-        if normalized_state == "active"
-        else ("a.state = 'removed'" if normalized_state == "removed" else "a.state IN ('active', 'removed')")
-    )
-
     items: list[dict[str, Any]] = []
     all_platforms: set[str] = set()
     all_types: set[str] = set()
@@ -400,18 +397,46 @@ def query_assets(
             assets.backfill(connection)
 
         rows = connection.execute(
-            f"""
+            """
             SELECT a.id, a.media_type, a.state, a.metadata_json, a.created_at, a.updated_at
             FROM assets a
-            WHERE {where_state}
+            WHERE a.state IN ('active', 'removed')
             ORDER BY a.created_at DESC, a.id DESC
             """
         ).fetchall()
 
         for row in rows:
             asset_id = str(row["id"])
+            asset_state = str(row["state"])
             asset_norm_type = _normalize_media_type(str(row["media_type"]))
-            is_active = str(row["state"]) == "active"
+
+            if asset_norm_type == "comic":
+                if normalized_state != "all" and asset_state != normalized_state:
+                    continue
+                primary = _asset_primary_entry(connection, asset_id)
+                entries: list[sqlite3.Row | None] = [primary]
+                sibling_count = 1
+            else:
+                all_entries = [
+                    e
+                    for e in _asset_entries(connection, asset_id, only_active=False)
+                    if str(e["entry_state"] or "") in {"active", "removed"}
+                ]
+                if not all_entries:
+                    if normalized_state != "all" and asset_state != normalized_state:
+                        continue
+                    entries = [None]
+                    sibling_count = 1
+                else:
+                    sibling_count = len(all_entries)
+                    if normalized_state == "all":
+                        entries = list(all_entries)
+                    else:
+                        entries = [
+                            e for e in all_entries if str(e["entry_state"] or "") == normalized_state
+                        ]
+                    if not entries:
+                        continue
 
             meta = json.loads(row["metadata_json"] or "{}")
             tags = canonicalize_tags(meta.get("tags")) if isinstance(meta, dict) else []
@@ -437,18 +462,14 @@ def query_assets(
             )
             author_name = str(src_row["author_name"]) if src_row and src_row["author_name"] else None
 
-            if asset_norm_type == "comic":
-                primary = _asset_primary_entry(connection, asset_id)
-                entries: list[sqlite3.Row | None] = [primary]
-            else:
-                all_entries = _asset_entries(connection, asset_id, only_active=is_active)
-                if not all_entries:
-                    all_entries = _asset_entries(connection, asset_id, only_active=False)
-                entries = list(all_entries) if all_entries else [None]
-
-            sibling_count = len(entries)
             for entry in entries:
                 entry_id = str(entry["id"]) if entry is not None else None
+                entry_lifecycle_state = (
+                    asset_state
+                    if (asset_norm_type == "comic" or entry is None)
+                    else str(entry["entry_state"] or asset_state)
+                )
+                entry_is_active = entry_lifecycle_state == "active"
                 raw_path = str(entry["local_path"] or entry["library_relative_path"] or "") if entry else ""
                 filename = str((entry["display_name_override"] if entry else None) or Path(raw_path).name or asset_id)
                 size_bytes = int(entry["size_bytes"] or 0) if entry and entry["size_bytes"] is not None else 0
@@ -495,7 +516,7 @@ def query_assets(
                     preview_kind = "download"
 
                 entry_qs = f"?entry_id={entry_id}" if entry_id and asset_norm_type != "comic" else ""
-                has_thumbnail = is_active and norm_type in {"image", "comic", "video"}
+                has_thumbnail = entry_is_active and norm_type in {"image", "comic", "video"}
                 created_at = str((entry["entry_created_at"] if entry and entry["entry_created_at"] else None) or row["created_at"])
                 items.append(
                     {
@@ -504,7 +525,7 @@ def query_assets(
                         "entry_id": entry_id,
                         "sibling_count": sibling_count,
                         "media_type": norm_type,
-                        "lifecycle_state": str(row["state"]),
+                        "lifecycle_state": entry_lifecycle_state,
                         "filename": filename,
                         "size_bytes": size_bytes,
                         "mime_type": mime_type,
@@ -517,7 +538,7 @@ def query_assets(
                         "preview_kind": preview_kind,
                         "has_thumbnail": has_thumbnail,
                         "thumbnail_url": f"/api/assets/{asset_id}/thumbnail{entry_qs}" if has_thumbnail else None,
-                        "media_url": f"/api/assets/{asset_id}/media{entry_qs}" if is_active else None,
+                        "media_url": f"/api/assets/{asset_id}/media{entry_qs}" if entry_is_active else None,
                     }
                 )
 

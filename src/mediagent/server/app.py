@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from mediagent.core import db, intake_jobs, providers, subscriptions
+from mediagent.core import assets, db, intake_jobs, providers, subscriptions
 from mediagent.core.intake_policy import DownloadPolicy
 from mediagent.core.tooling import ToolContext
 from mediagent.server import asset_media
@@ -49,6 +49,11 @@ class ConfigureProviderPayload(BaseModel):
 
 class RemoveAssetPayload(BaseModel):
     reason: str | None = None
+    entry_id: str | None = None
+
+
+class RestoreAssetPayload(BaseModel):
+    entry_id: str | None = None
 
 
 class UpdateAssetTagsPayload(BaseModel):
@@ -58,7 +63,8 @@ class UpdateAssetTagsPayload(BaseModel):
 
 class BatchAssetsPayload(BaseModel):
     action: str = Field(..., pattern="^(tag|remove|restore)$")
-    asset_ids: list[str] = Field(..., min_length=1, max_length=100)
+    asset_ids: list[str] = Field(default_factory=list, max_length=100)
+    entry_ids: list[str] = Field(default_factory=list, max_length=100)
     add_tags: list[str] = Field(default_factory=list)
     remove_tags: list[str] = Field(default_factory=list)
     reason: str | None = None
@@ -454,11 +460,53 @@ def create_app(
             raise HTTPException(status_code=status_code, detail=err.to_dict() if err else {"code": "tags_failed"})
         return result.data
 
+    def _entry_belongs_to_asset(asset_id: str, entry_id: str) -> bool:
+        with db.connect(db_path) as connection:
+            canonical_id = assets.resolve_asset_id(connection, asset_id)
+            if canonical_id is None:
+                return False
+            row = connection.execute(
+                """
+                SELECT 1 FROM asset_representations
+                WHERE asset_id = ? AND library_entry_id = ?
+                LIMIT 1
+                """,
+                (canonical_id, entry_id),
+            ).fetchone()
+            return row is not None
+
     @app.post("/api/assets/batch")
     async def api_batch_assets(payload: BatchAssetsPayload) -> dict[str, Any]:
+        if not payload.asset_ids and not payload.entry_ids:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "empty_batch", "message": "Provide at least one asset_id or entry_id."},
+            )
         registry = create_default_registry()
         succeeded: list[str] = []
         failed: list[dict[str, Any]] = []
+        if payload.action in {"remove", "restore"} and payload.entry_ids:
+            for entry_id in payload.entry_ids:
+                if payload.action == "remove":
+                    tool_input: dict[str, Any] = {"entry_id": entry_id}
+                    if payload.reason:
+                        tool_input["reason"] = payload.reason
+                    res = await registry.run(
+                        "library.entry.remove",
+                        tool_input,
+                        _tool_context(f"api-batch-erm-{entry_id[:8]}"),
+                    )
+                else:
+                    res = await registry.run(
+                        "library.entry.restore",
+                        {"entry_id": entry_id},
+                        _tool_context(f"api-batch-erst-{entry_id[:8]}"),
+                    )
+                if res.is_success:
+                    succeeded.append(entry_id)
+                else:
+                    err = res.error
+                    failed.append({"entry_id": entry_id, "code": err.code if err else "batch_failed"})
         for asset_id in payload.asset_ids:
             if payload.action == "tag":
                 res = await registry.run(
@@ -467,7 +515,7 @@ def create_app(
                     _tool_context(f"api-batch-tag-{asset_id[:8]}"),
                 )
             elif payload.action == "remove":
-                tool_input: dict[str, Any] = {"asset_id": asset_id}
+                tool_input = {"asset_id": asset_id}
                 if payload.reason:
                     tool_input["reason"] = payload.reason
                 res = await registry.run(
@@ -491,10 +539,25 @@ def create_app(
     @app.post("/api/assets/{asset_id}/remove")
     async def api_remove_asset(asset_id: str, payload: RemoveAssetPayload | None = None) -> dict[str, Any]:
         registry = create_default_registry()
-        tool_input: dict[str, Any] = {"asset_id": asset_id}
-        if payload and payload.reason:
-            tool_input["reason"] = payload.reason
-        result = await registry.run("library.asset.remove", tool_input, _tool_context(f"api-remove-{asset_id[:8]}"))
+        if payload and payload.entry_id:
+            if not _entry_belongs_to_asset(asset_id, payload.entry_id):
+                raise HTTPException(
+                    status_code=404,
+                    detail={"code": "entry_not_found", "message": "Library entry does not belong to asset."},
+                )
+            tool_input: dict[str, Any] = {"entry_id": payload.entry_id}
+            if payload.reason:
+                tool_input["reason"] = payload.reason
+            result = await registry.run(
+                "library.entry.remove",
+                tool_input,
+                _tool_context(f"api-remove-entry-{payload.entry_id[:8]}"),
+            )
+        else:
+            tool_input = {"asset_id": asset_id}
+            if payload and payload.reason:
+                tool_input["reason"] = payload.reason
+            result = await registry.run("library.asset.remove", tool_input, _tool_context(f"api-remove-{asset_id[:8]}"))
         if not result.is_success:
             err = result.error
             status_code = 404 if (err and "not_found" in err.code) else 400
@@ -502,13 +565,25 @@ def create_app(
         return result.data
 
     @app.post("/api/assets/{asset_id}/restore")
-    async def api_restore_asset(asset_id: str) -> dict[str, Any]:
+    async def api_restore_asset(asset_id: str, payload: RestoreAssetPayload | None = None) -> dict[str, Any]:
         registry = create_default_registry()
-        result = await registry.run(
-            "library.asset.restore",
-            {"asset_id": asset_id},
-            _tool_context(f"api-restore-{asset_id[:8]}"),
-        )
+        if payload and payload.entry_id:
+            if not _entry_belongs_to_asset(asset_id, payload.entry_id):
+                raise HTTPException(
+                    status_code=404,
+                    detail={"code": "entry_not_found", "message": "Library entry does not belong to asset."},
+                )
+            result = await registry.run(
+                "library.entry.restore",
+                {"entry_id": payload.entry_id},
+                _tool_context(f"api-restore-entry-{payload.entry_id[:8]}"),
+            )
+        else:
+            result = await registry.run(
+                "library.asset.restore",
+                {"asset_id": asset_id},
+                _tool_context(f"api-restore-{asset_id[:8]}"),
+            )
         if not result.is_success:
             err = result.error
             status_code = 404 if (err and "not_found" in err.code) else 400

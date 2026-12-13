@@ -1268,8 +1268,8 @@ WEBUI_HTML = """<!doctype html>
               </div>
               <div class="row-actions">
                 ${a.lifecycle_state === "removed"
-                  ? `<button class="btn" data-quick-restore="${esc(a.asset_id)}">還原</button>`
-                  : `<button class="btn danger-icon" data-quick-remove="${esc(a.asset_id)}">移除</button>`
+                  ? `<button class="btn" data-quick-restore="${esc(a.asset_id)}" data-entry-id="${esc(a.media_type === "comic" ? "" : (a.entry_id || ""))}">還原</button>`
+                  : `<button class="btn danger-icon" data-quick-remove="${esc(a.asset_id)}" data-entry-id="${esc(a.media_type === "comic" ? "" : (a.entry_id || ""))}">移除</button>`
                 }
               </div>
             </div>`;
@@ -1294,17 +1294,22 @@ WEBUI_HTML = """<!doctype html>
 
       container.querySelectorAll("[data-quick-remove]").forEach(b => b.addEventListener("click", async ev => {
         ev.stopPropagation();
-        if (!confirm("確定移除？此項目之後不會重複抓回。")) return;
+        if (!confirm("確定移除此檔案？之後不會重複抓回。")) return;
+        const body = { reason: "webui_remove" };
+        if (b.dataset.entryId) body.entry_id = b.dataset.entryId;
         await api(`/api/assets/${b.dataset.quickRemove}/remove`, {
           method: "POST",
-          body: JSON.stringify({ reason: "webui_remove" }),
+          body: JSON.stringify(body),
         });
         toast("已移除");
         await loadAssets(false);
       }));
       container.querySelectorAll("[data-quick-restore]").forEach(b => b.addEventListener("click", async ev => {
         ev.stopPropagation();
-        await api(`/api/assets/${b.dataset.quickRestore}/restore`, { method: "POST" });
+        const opts = b.dataset.entryId
+          ? { method: "POST", body: JSON.stringify({ entry_id: b.dataset.entryId }) }
+          : { method: "POST" };
+        await api(`/api/assets/${b.dataset.quickRestore}/restore`, opts);
         toast("已還原");
         await loadAssets(false);
       }));
@@ -1393,15 +1398,15 @@ WEBUI_HTML = """<!doctype html>
           : `<button class="btn danger-icon" id="lb-remove-btn" type="button">移除</button>`
         }
       `;
+      const targetEntryId = a.media_type === "comic" ? "" : (a.entry_id || "");
       const rmBtn = document.getElementById("lb-remove-btn");
       if (rmBtn) rmBtn.addEventListener("click", async () => {
-        const msg = a.sibling_count > 1
-          ? `此來源共有 ${a.sibling_count} 個關聯檔案，確定一併移除？`
-          : "確定移除？此項目之後不會重複抓回。";
-        if (!confirm(msg)) return;
+        if (!confirm("確定移除此檔案？之後不會重複抓回。")) return;
+        const body = { reason: "webui_remove" };
+        if (targetEntryId) body.entry_id = targetEntryId;
         await api(`/api/assets/${a.asset_id}/remove`, {
           method: "POST",
-          body: JSON.stringify({ reason: "webui_remove" }),
+          body: JSON.stringify(body),
         });
         closeLightbox();
         toast("已移除");
@@ -1409,7 +1414,10 @@ WEBUI_HTML = """<!doctype html>
       });
       const rstBtn = document.getElementById("lb-restore-btn");
       if (rstBtn) rstBtn.addEventListener("click", async () => {
-        await api(`/api/assets/${a.asset_id}/restore`, { method: "POST" });
+        const opts = targetEntryId
+          ? { method: "POST", body: JSON.stringify({ entry_id: targetEntryId }) }
+          : { method: "POST" };
+        await api(`/api/assets/${a.asset_id}/restore`, opts);
         closeLightbox();
         toast("已還原");
         await loadAssets(false);
@@ -1556,13 +1564,34 @@ WEBUI_HTML = """<!doctype html>
       toast("已批次加標籤");
       await loadAssets(false);
     });
+    function selectedTargets() {
+      const entryIds = new Set();
+      const assetIds = new Set();
+      for (const key of state.selectedIds) {
+        const raw = String(key);
+        const idx = raw.indexOf(":");
+        if (idx > 0 && idx < raw.length - 1) {
+          entryIds.add(raw.slice(idx + 1));
+        } else {
+          assetIds.add(raw);
+        }
+      }
+      return { entryIds: Array.from(entryIds), assetIds: Array.from(assetIds) };
+    }
+
     document.getElementById("batch-remove-btn").addEventListener("click", async () => {
-      const assetIds = selectedAssetIds();
-      if (!assetIds.length) return;
-      if (!confirm(`確定移除 ${assetIds.length} 組資產？之後不會重複抓回。`)) return;
+      const { entryIds, assetIds } = selectedTargets();
+      const count = entryIds.length + assetIds.length;
+      if (!count) return;
+      if (!confirm(`確定移除 ${count} 個檔案？之後不會重複抓回。`)) return;
       await api("/api/assets/batch", {
         method: "POST",
-        body: JSON.stringify({ action: "remove", asset_ids: assetIds, reason: "webui_batch_remove" }),
+        body: JSON.stringify({
+          action: "remove",
+          entry_ids: entryIds,
+          asset_ids: assetIds,
+          reason: "webui_batch_remove",
+        }),
       });
       state.selectedIds.clear();
       state.selectMode = false;
