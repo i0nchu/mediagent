@@ -308,6 +308,130 @@ class AssetMediaApiTests(unittest.TestCase):
                 self.assertEqual(r2.status_code, 200)
                 self.assertEqual(r2.content, PNG_1X1 + b"\x00")
 
+    def test_per_entry_remove_restore_and_batch_preserve_siblings(self) -> None:
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            library_dir = root / "library"
+            db_path = data_dir / "mediagent.sqlite3"
+            app = create_app(
+                db_path=db_path,
+                data_dir=data_dir,
+                library_dir=library_dir,
+                cwd=root,
+                env={},
+                enable_worker=False,
+            )
+
+            ig_dir = library_dir / "instagram"
+            ig_dir.mkdir(parents=True, exist_ok=True)
+            img_1 = ig_dir / "post_01.png"
+            img_2 = ig_dir / "post_02.png"
+            img_3 = ig_dir / "post_03.png"
+            img_1.write_bytes(PNG_1X1 + b"\x01")
+            img_2.write_bytes(PNG_1X1 + b"\x02")
+            img_3.write_bytes(PNG_1X1 + b"\x03")
+
+            now = datetime.now(UTC).isoformat()
+            with db.connect(db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO assets (id, media_type, state, metadata_json, primary_library_entry_id, created_at, updated_at)
+                    VALUES ('asset_multi_rm', 'image', 'active', '{"tags": ["ig"]}', 'entry_rm_1', ?, ?)
+                    """,
+                    (now, now),
+                )
+                cur = conn.execute(
+                    """
+                    INSERT INTO media_items (platform, remote_id, source_url, media_type, status, author_name, metadata_json, created_at, updated_at)
+                    VALUES ('instagram', 'POST123', 'https://www.instagram.com/p/POST123/', 'image/png', 'downloaded', 'creator', '{}', ?, ?)
+                    """,
+                    (now, now),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO asset_sources (asset_id, media_item_id, source_role, first_seen_at, last_seen_at)
+                    VALUES ('asset_multi_rm', ?, 'source', ?, ?)
+                    """,
+                    (cur.lastrowid, now, now),
+                )
+                for idx, (eid, fpath) in enumerate(
+                    (("entry_rm_1", img_1), ("entry_rm_2", img_2), ("entry_rm_3", img_3)),
+                    start=1,
+                ):
+                    digest = f"sha256:{hashlib.sha256(fpath.read_bytes()).hexdigest()}"
+                    bid = f"blob_{eid}"
+                    conn.execute(
+                        "INSERT INTO content_blobs (id, checksum, size_bytes, mime_type, created_at, updated_at) VALUES (?, ?, ?, 'image/png', ?, ?)",
+                        (bid, digest, fpath.stat().st_size, now, now),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO library_entries (id, content_blob_id, presentation_key, library_relative_path, local_path, display_name_override, state, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
+                        """,
+                        (eid, bid, f"instagram:POST123:{idx}", f"instagram/{fpath.name}", str(fpath), fpath.name, now, now),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO asset_representations (asset_id, library_entry_id, representation_role, active, first_seen_at, last_seen_at)
+                        VALUES ('asset_multi_rm', ?, 'primary', 1, ?, ?)
+                        """,
+                        (eid, now, now),
+                    )
+
+            with TestClient(app) as client:
+                # 1. Remove only entry_rm_1; siblings entry_rm_2 and entry_rm_3 stay active
+                rm = client.post(
+                    "/api/assets/asset_multi_rm/remove",
+                    json={"reason": "webui_remove", "entry_id": "entry_rm_1"},
+                )
+                self.assertEqual(rm.status_code, 200, rm.text)
+
+                active_list = client.get("/api/assets?state=active&sort=name").json()
+                self.assertEqual(active_list["total"], 2)
+                self.assertEqual([i["entry_id"] for i in active_list["assets"]], ["entry_rm_2", "entry_rm_3"])
+
+                # Removed entry refuses thumbnail/media, while sibling remains accessible
+                self.assertEqual(client.get("/api/assets/asset_multi_rm/thumbnail?entry_id=entry_rm_1").status_code, 404)
+                self.assertEqual(client.get("/api/assets/asset_multi_rm/media?entry_id=entry_rm_1").status_code, 404)
+                self.assertEqual(client.get("/api/assets/asset_multi_rm/media?entry_id=entry_rm_2").status_code, 200)
+
+                # Removed entry is visible in state=removed even though parent asset is still active
+                removed_list = client.get("/api/assets?state=removed").json()
+                self.assertEqual(removed_list["total"], 1)
+                self.assertEqual(removed_list["assets"][0]["entry_id"], "entry_rm_1")
+                self.assertEqual(removed_list["assets"][0]["lifecycle_state"], "removed")
+
+                # 2. Restore only entry_rm_1
+                rst = client.post(
+                    "/api/assets/asset_multi_rm/restore",
+                    json={"entry_id": "entry_rm_1"},
+                )
+                self.assertEqual(rst.status_code, 200, rst.text)
+                self.assertEqual(client.get("/api/assets?state=active").json()["total"], 3)
+                self.assertEqual(client.get("/api/assets?state=removed").json()["total"], 0)
+                self.assertEqual(client.get("/api/assets/asset_multi_rm/media?entry_id=entry_rm_1").status_code, 200)
+
+                # 3. Batch remove single entry_id preserves siblings
+                batch = client.post(
+                    "/api/assets/batch",
+                    json={"action": "remove", "entry_ids": ["entry_rm_2"], "reason": "webui_batch_remove"},
+                )
+                self.assertEqual(batch.status_code, 200, batch.text)
+                self.assertEqual(batch.json()["succeeded"], ["entry_rm_2"])
+                remaining = client.get("/api/assets?state=active&sort=name").json()
+                self.assertEqual([i["entry_id"] for i in remaining["assets"]], ["entry_rm_1", "entry_rm_3"])
+
+                # 4. Reject entry_id that does not belong to asset
+                bad = client.post(
+                    "/api/assets/asset_multi_rm/remove",
+                    json={"entry_id": "entry_nonexistent"},
+                )
+                self.assertEqual(bad.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
