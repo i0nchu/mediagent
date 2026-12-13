@@ -214,6 +214,100 @@ class AssetMediaApiTests(unittest.TestCase):
                 self.assertEqual(client.get("/api/assets/asset_escape_1/thumbnail").status_code, 403)
                 self.assertEqual(client.get("/api/assets/asset_escape_1/media").status_code, 403)
 
+    def test_multifile_asset_expands_entries_and_relative_path_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            library_dir = root / "library"
+            db_path = data_dir / "mediagent.sqlite3"
+            app = create_app(
+                db_path=db_path,
+                data_dir=data_dir,
+                library_dir=library_dir,
+                cwd=root,
+                env={},
+                enable_worker=False,
+            )
+
+            ig_dir = library_dir / "instagram"
+            ig_dir.mkdir(parents=True, exist_ok=True)
+            img_a = ig_dir / "carousel_01.png"
+            img_b = ig_dir / "carousel_02.png"
+            vid_c = ig_dir / "carousel_03.mp4"
+            img_a.write_bytes(PNG_1X1)
+            img_b.write_bytes(PNG_1X1 + b"\x00")
+            vid_c.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
+
+            now = datetime.now(UTC).isoformat()
+            with db.connect(db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO assets (id, media_type, state, metadata_json, primary_library_entry_id, created_at, updated_at)
+                    VALUES ('asset_ig_multi', 'image', 'active', '{"tags": ["ig"]}', 'entry_ig_1', ?, ?)
+                    """,
+                    (now, now),
+                )
+                cur = conn.execute(
+                    """
+                    INSERT INTO media_items (platform, remote_id, source_url, media_type, status, author_name, metadata_json, created_at, updated_at)
+                    VALUES ('instagram', 'DJbyGiqSu8F', 'https://www.instagram.com/p/DJbyGiqSu8F/', 'image/png', 'downloaded', 'creator', '{}', ?, ?)
+                    """,
+                    (now, now),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO asset_sources (asset_id, media_item_id, source_role, first_seen_at, last_seen_at)
+                    VALUES ('asset_ig_multi', ?, 'source', ?, ?)
+                    """,
+                    (cur.lastrowid, now, now),
+                )
+                for idx, (eid, fpath, mime, stale_local) in enumerate(
+                    (
+                        ("entry_ig_1", img_a, "image/png", "/old-host/library/instagram/carousel_01.png"),
+                        ("entry_ig_2", img_b, "image/png", str(img_b)),
+                        ("entry_ig_3", vid_c, "video/mp4", str(vid_c)),
+                    ),
+                    start=1,
+                ):
+                    bid = f"blob_{eid}"
+                    conn.execute(
+                        "INSERT INTO content_blobs (id, checksum, size_bytes, mime_type, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                        (bid, f"sha256:{eid}", fpath.stat().st_size, mime, now, now),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO library_entries (id, content_blob_id, presentation_key, library_relative_path, local_path, display_name_override, state, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
+                        """,
+                        (eid, bid, f"instagram:DJbyGiqSu8F:{idx}", f"instagram/{fpath.name}", stale_local, fpath.name, now, now),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO asset_representations (asset_id, library_entry_id, representation_role, active, first_seen_at, last_seen_at)
+                        VALUES ('asset_ig_multi', ?, 'primary', 1, ?, ?)
+                        """,
+                        (eid, now, now),
+                    )
+
+            with TestClient(app) as client:
+                listing = client.get("/api/assets?sort=name").json()
+                self.assertEqual(listing["total"], 3)
+                items = listing["assets"]
+                self.assertEqual([i["filename"] for i in items], ["carousel_01.png", "carousel_02.png", "carousel_03.mp4"])
+                self.assertEqual([i["media_type"] for i in items], ["image", "image", "video"])
+                self.assertTrue(all(i["sibling_count"] == 3 for i in items))
+
+                # Stale host local_path falls back safely to library_dir / library_relative_path
+                r1 = client.get(items[0]["media_url"])
+                self.assertEqual(r1.status_code, 200)
+                self.assertEqual(r1.content, PNG_1X1)
+                self.assertEqual(client.get(items[0]["thumbnail_url"]).status_code, 200)
+
+                # Second entry serves its own distinct bytes
+                r2 = client.get(items[1]["media_url"])
+                self.assertEqual(r2.status_code, 200)
+                self.assertEqual(r2.content, PNG_1X1 + b"\x00")
+
 
 if __name__ == "__main__":
     unittest.main()
