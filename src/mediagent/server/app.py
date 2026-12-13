@@ -375,10 +375,13 @@ def create_app(
         )
 
     @app.get("/api/assets/{asset_id}/thumbnail")
-    async def api_asset_thumbnail(asset_id: str) -> FileResponse:
+    async def api_asset_thumbnail(
+        asset_id: str,
+        entry_id: str | None = Query(default=None),
+    ) -> FileResponse:
         try:
             thumb_path, mime_type = asset_media.get_or_create_thumbnail(
-                db_path, library_dir, data_dir, asset_id
+                db_path, library_dir, data_dir, asset_id, entry_id=entry_id
             )
         except asset_media.AssetMediaError as exc:
             raise HTTPException(
@@ -395,10 +398,13 @@ def create_app(
     async def api_asset_media(
         asset_id: str,
         request: Request,
+        entry_id: str | None = Query(default=None),
         download: bool = Query(default=False),
     ) -> StreamingResponse:
         try:
-            info = asset_media.resolve_safe_asset_file(db_path, library_dir, asset_id, require_active=True)
+            info = asset_media.resolve_safe_asset_file(
+                db_path, library_dir, asset_id, entry_id=entry_id, require_active=True
+            )
             total = int(info["size_bytes"])
             byte_range = asset_media.parse_byte_range(request.headers.get("range"), total)
         except asset_media.AssetMediaError as exc:

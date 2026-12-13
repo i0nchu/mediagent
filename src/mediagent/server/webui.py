@@ -1077,9 +1077,13 @@ WEBUI_HTML = """<!doctype html>
       }
       el.innerHTML = data.jobs.map(j => {
         const dotCls = j.status === "succeeded" ? "ok" : (j.status === "failed" ? "err" : (j.status === "cancelled" ? "idle" : "warn"));
+        const sum = (j.result && j.result.summary) || {};
+        const fileCount = Number(sum.files_downloaded || 0) + Number(sum.files_deduplicated || 0);
         const sub = j.error_message
           ? `<span style="color:var(--err);">${esc(j.error_message)}</span>`
-          : (j.asset_ids.length ? `已入庫 ${j.asset_ids.length} 筆` : `嘗試 ${j.attempts}/${j.max_attempts}`);
+          : (fileCount > 0
+              ? `已入庫 ${fileCount} 個檔案`
+              : (j.asset_ids.length ? `已入庫 ${j.asset_ids.length} 筆` : `嘗試 ${j.attempts}/${j.max_attempts}`));
         return `
           <div class="list-row">
             <span class="dot ${dotCls}"></span>
@@ -1223,14 +1227,15 @@ WEBUI_HTML = """<!doctype html>
 
       if (state.assetLayout === "grid") {
         container.innerHTML = `<div class="asset-grid ${state.selectMode ? "select-mode" : ""}">${items.map((a, idx) => {
-          const sel = state.selectedIds.has(a.asset_id);
+          const itemKey = a.item_key || a.asset_id;
+          const sel = state.selectedIds.has(itemKey);
           const badge = a.media_type !== "image" ? `<span class="asset-badge">${typeLabel(a.media_type)}</span>` : "";
           const thumbHtml = a.thumbnail_url
             ? `<img loading="lazy" src="${esc(a.thumbnail_url)}" alt="" onerror="this.style.display='none'; this.nextElementSibling.style.display='flex';" />
                <div class="asset-fallback" style="display:none;">${typeSvg(a.media_type)}<span>${typeLabel(a.media_type)}</span></div>`
             : `<div class="asset-fallback">${typeSvg(a.media_type)}<span>${typeLabel(a.media_type)}</span></div>`;
           return `
-            <div class="asset-card ${sel ? "selected" : ""}" data-asset-idx="${idx}" data-asset-id="${esc(a.asset_id)}">
+            <div class="asset-card ${sel ? "selected" : ""}" data-asset-idx="${idx}" data-item-key="${esc(itemKey)}">
               <div class="asset-thumb-wrap">
                 ${thumbHtml}
                 ${badge}
@@ -1243,12 +1248,13 @@ WEBUI_HTML = """<!doctype html>
         }).join("")}</div>`;
       } else {
         container.innerHTML = `<div class="list-card">${items.map((a, idx) => {
-          const sel = state.selectedIds.has(a.asset_id);
+          const itemKey = a.item_key || a.asset_id;
+          const sel = state.selectedIds.has(itemKey);
           const thumbHtml = a.thumbnail_url
             ? `<img loading="lazy" src="${esc(a.thumbnail_url)}" alt="" onerror="this.remove();" />`
             : typeSvg(a.media_type);
           return `
-            <div class="list-row" data-asset-idx="${idx}" data-asset-id="${esc(a.asset_id)}" style="cursor:pointer;">
+            <div class="list-row" data-asset-idx="${idx}" data-item-key="${esc(itemKey)}" style="cursor:pointer;">
               ${state.selectMode ? `<input type="checkbox" ${sel ? "checked" : ""} />` : ""}
               <div class="list-thumb">${thumbHtml}</div>
               <div class="row-main">
@@ -1274,10 +1280,10 @@ WEBUI_HTML = """<!doctype html>
         el.addEventListener("click", ev => {
           if (ev.target.closest("[data-quick-remove]") || ev.target.closest("[data-quick-restore]")) return;
           const idx = Number(el.dataset.assetIdx);
-          const aid = el.dataset.assetId;
+          const key = el.dataset.itemKey;
           if (state.selectMode) {
-            if (state.selectedIds.has(aid)) state.selectedIds.delete(aid);
-            else state.selectedIds.add(aid);
+            if (state.selectedIds.has(key)) state.selectedIds.delete(key);
+            else state.selectedIds.add(key);
             updateBatchBar();
             renderAssets();
           } else {
@@ -1362,6 +1368,7 @@ WEBUI_HTML = """<!doctype html>
         ${a.source_url ? `<div><a href="${esc(a.source_url)}" target="_blank" rel="noreferrer" style="color:var(--accent);">開啟原始連結</a></div>` : ""}
       `;
 
+      const curKey = a.item_key || a.asset_id;
       const tagsEl = document.getElementById("lb-tags");
       tagsEl.innerHTML = (a.tags || []).map(t => `
         <span class="lb-tag">${esc(t)}<button type="button" data-rm-tag="${esc(t)}">×</button></span>
@@ -1373,13 +1380,14 @@ WEBUI_HTML = """<!doctype html>
         });
         toast("已移除標籤");
         await loadAssets(false);
-        const nextIdx = state.assets.findIndex(item => item.asset_id === a.asset_id);
+        const nextIdx = state.assets.findIndex(item => (item.item_key || item.asset_id) === curKey);
         if (nextIdx >= 0) openLightbox(nextIdx);
       }));
 
+      const dlHref = a.media_url ? `${a.media_url}${a.media_url.includes("?") ? "&" : "?"}download=1` : "";
       const actionsEl = document.getElementById("lb-actions");
       actionsEl.innerHTML = `
-        ${a.media_url ? `<a class="btn" href="${esc(a.media_url)}?download=1" style="text-decoration:none;">下載原檔</a>` : ""}
+        ${dlHref ? `<a class="btn" href="${esc(dlHref)}" style="text-decoration:none;">下載原檔</a>` : ""}
         ${a.lifecycle_state === "removed"
           ? `<button class="btn primary" id="lb-restore-btn" type="button">還原</button>`
           : `<button class="btn danger-icon" id="lb-remove-btn" type="button">移除</button>`
@@ -1387,7 +1395,10 @@ WEBUI_HTML = """<!doctype html>
       `;
       const rmBtn = document.getElementById("lb-remove-btn");
       if (rmBtn) rmBtn.addEventListener("click", async () => {
-        if (!confirm("確定移除？此項目之後不會重複抓回。")) return;
+        const msg = a.sibling_count > 1
+          ? `此來源共有 ${a.sibling_count} 個關聯檔案，確定一併移除？`
+          : "確定移除？此項目之後不會重複抓回。";
+        if (!confirm(msg)) return;
         await api(`/api/assets/${a.asset_id}/remove`, {
           method: "POST",
           body: JSON.stringify({ reason: "webui_remove" }),
@@ -1436,6 +1447,7 @@ WEBUI_HTML = """<!doctype html>
       const val = input.value.trim();
       if (!val) return;
       const a = state.assets[state.lightboxIndex];
+      const curKey = a.item_key || a.asset_id;
       await api(`/api/assets/${a.asset_id}/tags`, {
         method: "PATCH",
         body: JSON.stringify({ add: [val] }),
@@ -1443,7 +1455,7 @@ WEBUI_HTML = """<!doctype html>
       input.value = "";
       toast("已新增標籤");
       await loadAssets(false);
-      const nextIdx = state.assets.findIndex(item => item.asset_id === a.asset_id);
+      const nextIdx = state.assets.findIndex(item => (item.item_key || item.asset_id) === curKey);
       if (nextIdx >= 0) openLightbox(nextIdx);
     }
     document.getElementById("lb-tag-add-btn").addEventListener("click", addLightboxTag);
@@ -1524,23 +1536,33 @@ WEBUI_HTML = """<!doctype html>
       updateBatchBar();
       renderAssets();
     });
+    function selectedAssetIds() {
+      const ids = new Set();
+      for (const key of state.selectedIds) {
+        ids.add(String(key).split(":")[0]);
+      }
+      return Array.from(ids);
+    }
+
     document.getElementById("batch-tag-btn").addEventListener("click", async () => {
       const tag = document.getElementById("batch-tag-input").value.trim();
-      if (!tag || !state.selectedIds.size) return;
+      const assetIds = selectedAssetIds();
+      if (!tag || !assetIds.length) return;
       await api("/api/assets/batch", {
         method: "POST",
-        body: JSON.stringify({ action: "tag", asset_ids: Array.from(state.selectedIds), add_tags: [tag] }),
+        body: JSON.stringify({ action: "tag", asset_ids: assetIds, add_tags: [tag] }),
       });
       document.getElementById("batch-tag-input").value = "";
       toast("已批次加標籤");
       await loadAssets(false);
     });
     document.getElementById("batch-remove-btn").addEventListener("click", async () => {
-      if (!state.selectedIds.size) return;
-      if (!confirm(`確定移除 ${state.selectedIds.size} 筆？之後不會重複抓回。`)) return;
+      const assetIds = selectedAssetIds();
+      if (!assetIds.length) return;
+      if (!confirm(`確定移除 ${assetIds.length} 組資產？之後不會重複抓回。`)) return;
       await api("/api/assets/batch", {
         method: "POST",
-        body: JSON.stringify({ action: "remove", asset_ids: Array.from(state.selectedIds), reason: "webui_batch_remove" }),
+        body: JSON.stringify({ action: "remove", asset_ids: assetIds, reason: "webui_batch_remove" }),
       });
       state.selectedIds.clear();
       state.selectMode = false;

@@ -75,30 +75,91 @@ def _extract_source_url(metadata_json: str | None) -> str | None:
     return None
 
 
-def _asset_primary_entry(connection: sqlite3.Connection, asset_id: str) -> sqlite3.Row | None:
-    return connection.execute(
-        """
-        SELECT le.id, le.local_path, le.library_relative_path,
-               le.display_name_override, le.state AS entry_state,
-               ar.representation_role,
-               COALESCE(mf.mime_type, cb.mime_type) AS mime_type,
-               COALESCE(mf.size_bytes, cb.size_bytes) AS size_bytes
-        FROM asset_representations ar
-        JOIN library_entries le ON le.id = ar.library_entry_id
-        LEFT JOIN content_blobs cb ON cb.id = le.content_blob_id
-        LEFT JOIN media_files mf ON mf.library_entry_id = le.id
-        WHERE ar.asset_id = ?
-        ORDER BY ar.active DESC,
-                 CASE ar.representation_role
-                     WHEN 'comic_archive' THEN 0
-                     WHEN 'primary' THEN 1
-                     ELSE 2
-                 END,
-                 le.id
-        LIMIT 1
-        """,
-        (asset_id,),
-    ).fetchone()
+def _asset_entries(
+    connection: sqlite3.Connection,
+    asset_id: str,
+    *,
+    entry_id: str | None = None,
+    only_active: bool = False,
+) -> list[sqlite3.Row]:
+    clauses = ["ar.asset_id = ?"]
+    params: list[Any] = [asset_id]
+    if entry_id:
+        clauses.append("le.id = ?")
+        params.append(entry_id)
+    if only_active:
+        clauses.append("ar.active = 1")
+    where_sql = " AND ".join(clauses)
+    return list(
+        connection.execute(
+            f"""
+            SELECT le.id, le.local_path, le.library_relative_path,
+                   le.display_name_override, le.state AS entry_state,
+                   le.created_at AS entry_created_at,
+                   ar.representation_role,
+                   COALESCE(mf.mime_type, cb.mime_type) AS mime_type,
+                   COALESCE(mf.size_bytes, cb.size_bytes) AS size_bytes
+            FROM asset_representations ar
+            JOIN library_entries le ON le.id = ar.library_entry_id
+            LEFT JOIN content_blobs cb ON cb.id = le.content_blob_id
+            LEFT JOIN media_files mf ON mf.library_entry_id = le.id
+            WHERE {where_sql}
+            GROUP BY le.id
+            ORDER BY ar.active DESC,
+                     CASE ar.representation_role
+                         WHEN 'comic_archive' THEN 0
+                         WHEN 'primary' THEN 1
+                         ELSE 2
+                     END,
+                     le.created_at ASC,
+                     le.id ASC
+            """,
+            params,
+        ).fetchall()
+    )
+
+
+def _asset_primary_entry(
+    connection: sqlite3.Connection,
+    asset_id: str,
+    *,
+    entry_id: str | None = None,
+) -> sqlite3.Row | None:
+    rows = _asset_entries(connection, asset_id, entry_id=entry_id)
+    return rows[0] if rows else None
+
+
+def _resolve_entry_candidate(entry: sqlite3.Row, resolved_root: Path) -> Path:
+    raw_local = entry["local_path"]
+    raw_rel = entry["library_relative_path"]
+    candidates: list[Path] = []
+    if raw_local:
+        candidates.append(Path(str(raw_local)))
+    if raw_rel:
+        rel_candidate = resolved_root / str(raw_rel)
+        if rel_candidate not in candidates:
+            candidates.append(rel_candidate)
+
+    for candidate in candidates:
+        if candidate.is_symlink():
+            raise AssetMediaError("unsafe_symlink", "Refusing symlink asset path.", status_code=403)
+        try:
+            resolved = candidate.resolve(strict=True)
+        except FileNotFoundError:
+            continue
+        if _is_within_root(resolved, resolved_root) and resolved.is_file():
+            return resolved
+
+    # Distinguish path-escape attempts (e.g. local_path pointing outside library_dir with no valid rel fallback)
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve(strict=True)
+        except FileNotFoundError:
+            continue
+        if not _is_within_root(resolved, resolved_root):
+            raise AssetMediaError("unsafe_path", "Asset file lies outside configured library root.", status_code=403)
+
+    raise AssetMediaError("asset_file_missing", "Managed file does not exist on disk.", status_code=404)
 
 
 def resolve_safe_asset_file(
@@ -106,9 +167,10 @@ def resolve_safe_asset_file(
     library_dir: Path,
     asset_id: str,
     *,
+    entry_id: str | None = None,
     require_active: bool = True,
 ) -> dict[str, Any]:
-    """Resolve an asset's primary file strictly inside library_dir without symlink escape."""
+    """Resolve an asset's file strictly inside library_dir without symlink escape."""
 
     resolved_root = library_dir.resolve()
     with db.connect(db_path) as connection:
@@ -123,30 +185,25 @@ def resolve_safe_asset_file(
             raise AssetMediaError("asset_not_found", f"Asset not found: {asset_id}", status_code=404)
         if require_active and str(asset_row["state"]) != "active":
             raise AssetMediaError("asset_not_active", "Asset is not active.", status_code=404)
-        entry = _asset_primary_entry(connection, canonical_id)
+        entry = _asset_primary_entry(connection, canonical_id, entry_id=entry_id)
 
     if entry is None:
         raise AssetMediaError("asset_file_missing", "No library file recorded for asset.", status_code=404)
 
-    raw_local = entry["local_path"]
-    raw_rel = entry["library_relative_path"]
-    candidate = Path(str(raw_local)) if raw_local else (resolved_root / str(raw_rel or ""))
-    if candidate.is_symlink():
-        raise AssetMediaError("unsafe_symlink", "Refusing symlink asset path.", status_code=403)
-    try:
-        resolved_file = candidate.resolve(strict=True)
-    except FileNotFoundError:
-        raise AssetMediaError("asset_file_missing", "Managed file does not exist on disk.", status_code=404) from None
-
-    if not _is_within_root(resolved_file, resolved_root) or not resolved_file.is_file():
-        raise AssetMediaError("unsafe_path", "Asset file lies outside configured library root.", status_code=403)
+    resolved_file = _resolve_entry_candidate(entry, resolved_root)
 
     stat = resolved_file.stat()
-    media_type = _normalize_media_type(str(asset_row["media_type"]))
     mime_type = _guess_mime(resolved_file, entry["mime_type"])
+    asset_norm_type = _normalize_media_type(str(asset_row["media_type"]))
+    media_type = (
+        "comic"
+        if asset_norm_type == "comic"
+        else (_normalize_media_type(mime_type) if _normalize_media_type(mime_type) != "other" else asset_norm_type)
+    )
     filename = str(entry["display_name_override"] or resolved_file.name)
     return {
         "asset_id": canonical_id,
+        "entry_id": str(entry["id"]),
         "media_type": media_type,
         "state": str(asset_row["state"]),
         "path": resolved_file,
@@ -226,15 +283,19 @@ def get_or_create_thumbnail(
     library_dir: Path,
     data_dir: Path,
     asset_id: str,
+    *,
+    entry_id: str | None = None,
 ) -> tuple[Path, str]:
     """Return a safe cached thumbnail path and MIME type for supported asset types."""
 
-    info = resolve_safe_asset_file(db_path, library_dir, asset_id, require_active=True)
+    info = resolve_safe_asset_file(db_path, library_dir, asset_id, entry_id=entry_id, require_active=True)
     media_type = info["media_type"]
     source_path: Path = info["path"]
     thumb_dir = data_dir / "thumbnails"
     thumb_dir.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(f"{info['asset_id']}:{info['mtime_ns']}:{info['size_bytes']}".encode()).hexdigest()[:16]
+    digest = hashlib.sha256(
+        f"{info['asset_id']}:{info['entry_id']}:{info['mtime_ns']}:{info['size_bytes']}".encode()
+    ).hexdigest()[:16]
     cache_stem = f"{info['asset_id']}_{digest}"
 
     if media_type == "image":
@@ -335,6 +396,9 @@ def query_assets(
     all_types: set[str] = set()
 
     with db.connect(db_path) as connection:
+        if assets.needs_backfill(connection):
+            assets.backfill(connection)
+
         rows = connection.execute(
             f"""
             SELECT a.id, a.media_type, a.state, a.metadata_json, a.created_at, a.updated_at
@@ -346,8 +410,8 @@ def query_assets(
 
         for row in rows:
             asset_id = str(row["id"])
-            norm_type = _normalize_media_type(str(row["media_type"]))
-            all_types.add(norm_type)
+            asset_norm_type = _normalize_media_type(str(row["media_type"]))
+            is_active = str(row["state"]) == "active"
 
             meta = json.loads(row["metadata_json"] or "{}")
             tags = canonicalize_tags(meta.get("tags")) if isinstance(meta, dict) else []
@@ -366,14 +430,6 @@ def query_assets(
             item_platform = str(src_row["platform"]).lower() if src_row and src_row["platform"] else "local"
             all_platforms.add(item_platform)
 
-            entry = _asset_primary_entry(connection, asset_id)
-            raw_path = str(entry["local_path"] or entry["library_relative_path"] or "") if entry else ""
-            filename = str((entry["display_name_override"] if entry else None) or Path(raw_path).name or asset_id)
-            size_bytes = int(entry["size_bytes"] or 0) if entry and entry["size_bytes"] is not None else 0
-            mime_type = str(entry["mime_type"] or "") if entry else ""
-            if not mime_type and filename:
-                mime_type = _guess_mime(Path(filename), None)
-
             source_url = (
                 str(src_row["source_url"])
                 if src_row and src_row["source_url"]
@@ -381,70 +437,98 @@ def query_assets(
             )
             author_name = str(src_row["author_name"]) if src_row and src_row["author_name"] else None
 
-            if normalized_type and norm_type != normalized_type:
-                continue
-            if normalized_platform and item_platform != normalized_platform:
-                continue
-            if normalized_tag and normalized_tag not in {tag_key(t) for t in tags}:
-                continue
-            if normalized_query:
-                haystack = " ".join(
-                    part
-                    for part in (
-                        filename,
-                        asset_id,
-                        item_platform,
-                        author_name or "",
-                        " ".join(tags),
-                        str(src_row["remote_id"]) if src_row and src_row["remote_id"] else "",
-                    )
-                    if part
-                ).casefold()
-                if normalized_query not in haystack:
-                    continue
-
-            is_active = str(row["state"]) == "active"
-            if norm_type == "image":
-                preview_kind = "image"
-            elif norm_type == "video":
-                preview_kind = "video" if mime_type in NATIVE_VIDEO_MIME else "download"
-            elif norm_type == "audio":
-                preview_kind = "audio" if mime_type in NATIVE_AUDIO_MIME else "download"
-            elif norm_type == "comic":
-                preview_kind = "comic"
+            if asset_norm_type == "comic":
+                primary = _asset_primary_entry(connection, asset_id)
+                entries: list[sqlite3.Row | None] = [primary]
             else:
-                preview_kind = "download"
+                all_entries = _asset_entries(connection, asset_id, only_active=is_active)
+                if not all_entries:
+                    all_entries = _asset_entries(connection, asset_id, only_active=False)
+                entries = list(all_entries) if all_entries else [None]
 
-            has_thumbnail = is_active and norm_type in {"image", "comic", "video"}
-            items.append(
-                {
-                    "asset_id": asset_id,
-                    "media_type": norm_type,
-                    "lifecycle_state": str(row["state"]),
-                    "filename": filename,
-                    "size_bytes": size_bytes,
-                    "mime_type": mime_type,
-                    "tags": tags,
-                    "platform": item_platform,
-                    "author_name": author_name,
-                    "source_url": source_url,
-                    "created_at": str(row["created_at"]),
-                    "updated_at": str(row["updated_at"]),
-                    "preview_kind": preview_kind,
-                    "has_thumbnail": has_thumbnail,
-                    "thumbnail_url": f"/api/assets/{asset_id}/thumbnail" if has_thumbnail else None,
-                    "media_url": f"/api/assets/{asset_id}/media" if is_active else None,
-                }
-            )
+            sibling_count = len(entries)
+            for entry in entries:
+                entry_id = str(entry["id"]) if entry is not None else None
+                raw_path = str(entry["local_path"] or entry["library_relative_path"] or "") if entry else ""
+                filename = str((entry["display_name_override"] if entry else None) or Path(raw_path).name or asset_id)
+                size_bytes = int(entry["size_bytes"] or 0) if entry and entry["size_bytes"] is not None else 0
+                mime_type = str(entry["mime_type"] or "") if entry else ""
+                if not mime_type and filename:
+                    mime_type = _guess_mime(Path(filename), None)
+
+                entry_type = _normalize_media_type(mime_type)
+                norm_type = "comic" if asset_norm_type == "comic" else (entry_type if entry_type != "other" else asset_norm_type)
+                all_types.add(norm_type)
+
+                if normalized_type and norm_type != normalized_type:
+                    continue
+                if normalized_platform and item_platform != normalized_platform:
+                    continue
+                if normalized_tag and normalized_tag not in {tag_key(t) for t in tags}:
+                    continue
+                if normalized_query:
+                    haystack = " ".join(
+                        part
+                        for part in (
+                            filename,
+                            asset_id,
+                            entry_id or "",
+                            item_platform,
+                            author_name or "",
+                            " ".join(tags),
+                            str(src_row["remote_id"]) if src_row and src_row["remote_id"] else "",
+                        )
+                        if part
+                    ).casefold()
+                    if normalized_query not in haystack:
+                        continue
+
+                if norm_type == "image":
+                    preview_kind = "image"
+                elif norm_type == "video":
+                    preview_kind = "video" if mime_type in NATIVE_VIDEO_MIME else "download"
+                elif norm_type == "audio":
+                    preview_kind = "audio" if mime_type in NATIVE_AUDIO_MIME else "download"
+                elif norm_type == "comic":
+                    preview_kind = "comic"
+                else:
+                    preview_kind = "download"
+
+                entry_qs = f"?entry_id={entry_id}" if entry_id and asset_norm_type != "comic" else ""
+                has_thumbnail = is_active and norm_type in {"image", "comic", "video"}
+                created_at = str((entry["entry_created_at"] if entry and entry["entry_created_at"] else None) or row["created_at"])
+                items.append(
+                    {
+                        "item_key": f"{asset_id}:{entry_id}" if entry_id else asset_id,
+                        "asset_id": asset_id,
+                        "entry_id": entry_id,
+                        "sibling_count": sibling_count,
+                        "media_type": norm_type,
+                        "lifecycle_state": str(row["state"]),
+                        "filename": filename,
+                        "size_bytes": size_bytes,
+                        "mime_type": mime_type,
+                        "tags": tags,
+                        "platform": item_platform,
+                        "author_name": author_name,
+                        "source_url": source_url,
+                        "created_at": created_at,
+                        "updated_at": str(row["updated_at"]),
+                        "preview_kind": preview_kind,
+                        "has_thumbnail": has_thumbnail,
+                        "thumbnail_url": f"/api/assets/{asset_id}/thumbnail{entry_qs}" if has_thumbnail else None,
+                        "media_url": f"/api/assets/{asset_id}/media{entry_qs}" if is_active else None,
+                    }
+                )
 
     if sort == "oldest":
-        items.sort(key=lambda item: (item["created_at"], item["asset_id"]))
+        items.sort(key=lambda item: (item["created_at"], item["item_key"]))
     elif sort == "largest":
-        items.sort(key=lambda item: (-int(item["size_bytes"]), item["asset_id"]))
+        items.sort(key=lambda item: (-int(item["size_bytes"]), item["item_key"]))
     elif sort == "name":
-        items.sort(key=lambda item: (item["filename"].casefold(), item["asset_id"]))
+        items.sort(key=lambda item: (item["filename"].casefold(), item["item_key"]))
     else:
-        items.sort(key=lambda item: (item["created_at"], item["asset_id"]), reverse=True)
+        items.sort(key=lambda item: (item["created_at"], item["item_key"]), reverse=True)
 
     total = len(items)
     safe_offset = max(0, int(offset))
