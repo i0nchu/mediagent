@@ -9,7 +9,7 @@ import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
 
-from mediagent.core import db
+from mediagent.core import db, intake_jobs
 
 HAS_SERVER_TEST_DEPS = bool(
     importlib.util.find_spec("fastapi") and importlib.util.find_spec("httpx")
@@ -114,7 +114,9 @@ class AssetMediaApiTests(unittest.TestCase):
                 enable_worker=False,
             )
             with TestClient(app) as client:
-                client.post("/api/jobs", json={"urls": [str(sample)]})
+                rejected = client.post("/api/jobs", json={"urls": [str(sample)]})
+                self.assertEqual(rejected.status_code, 400)
+                intake_jobs.enqueue_job(db_path, str(sample))
                 self.assertTrue(asyncio.run(app.state.worker.run_once()))
 
                 listed = client.get("/api/assets?media_type=image").json()
