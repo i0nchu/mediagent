@@ -779,6 +779,12 @@ WEBUI_HTML = """<!doctype html>
           <span>快速設定</span>
           <span class="setup-badge"></span>
         </button>
+        <button class="setup-trigger" id="logout-btn" type="button" style="display:none; margin-top:6px;">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
+          </svg>
+          <span>登出</span>
+        </button>
       </div>
     </aside>
 
@@ -906,6 +912,19 @@ WEBUI_HTML = """<!doctype html>
     </main>
   </div>
 
+  <!-- Auth Modal -->
+  <div class="modal-backdrop" id="auth-modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-label="存取驗證" style="max-width:360px;">
+      <div class="modal-head">
+        <h2>存取驗證</h2>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <input class="field" id="auth-token-input" type="password" placeholder="輸入存取權杖" autocomplete="current-password" />
+        <button class="btn primary" id="auth-submit-btn" type="button">登入</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Setup Modal -->
   <div class="modal-backdrop" id="setup-modal">
     <div class="modal" role="dialog" aria-modal="true" aria-label="快速設定">
@@ -995,12 +1014,26 @@ WEBUI_HTML = """<!doctype html>
       toast._t = setTimeout(() => { el.style.display = "none"; }, 2600);
     }
 
+    const authModal = document.getElementById("auth-modal");
+    const authInput = document.getElementById("auth-token-input");
+    const logoutBtn = document.getElementById("logout-btn");
+    let pollTimer = null;
+
+    function openAuthModal() {
+      authModal.classList.add("open");
+      setTimeout(() => authInput.focus(), 50);
+    }
+
     async function api(path, opts = {}) {
       const res = await fetch(path, {
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
         ...opts,
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401 && path !== "/api/auth/session") {
+        openAuthModal();
+      }
       if (!res.ok) {
         const msg = (data.detail && (data.detail.message || data.detail.code)) || res.statusText;
         throw new Error(msg);
@@ -1047,6 +1080,7 @@ WEBUI_HTML = """<!doctype html>
 
     async function loadHealth() {
       const h = await api("/api/health");
+      logoutBtn.style.display = (h.auth_required && h.authenticated) ? "" : "none";
       const dot = document.getElementById("worker-dot");
       dot.className = `dot ${h.worker_running ? "ok" : "warn"}`;
       document.getElementById("worker-label").textContent = h.worker_running ? "運行中" : "待機中";
@@ -1061,6 +1095,7 @@ WEBUI_HTML = """<!doctype html>
         <span class="tag-chip ${h.setup.library_dir_writable ? "accent" : "err"}">${h.setup.library_dir_writable ? "✓" : "✕"} library</span>
         <span class="tag-chip">v${esc(h.schema_version)}</span>
       `;
+      return h;
     }
 
     async function loadJobs() {
@@ -1632,10 +1667,42 @@ WEBUI_HTML = """<!doctype html>
     });
 
     async function refreshAll() {
-      await Promise.all([loadHealth(), loadJobs(), loadSubscriptions(), loadProviders(), loadAssets()]);
+      const h = await loadHealth();
+      if (h.auth_required && !h.authenticated) {
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        openAuthModal();
+        return;
+      }
+      authModal.classList.remove("open");
+      await Promise.all([loadJobs(), loadSubscriptions(), loadProviders(), loadAssets()]);
+      if (!pollTimer) {
+        pollTimer = setInterval(() => { loadHealth(); loadJobs(); }, 5000);
+      }
     }
+
+    async function submitAuthToken() {
+      const token = authInput.value.trim();
+      if (!token) return;
+      try {
+        await api("/api/auth/session", { method: "POST", body: JSON.stringify({ token }) });
+        authInput.value = "";
+        authModal.classList.remove("open");
+        toast("已登入");
+        await refreshAll();
+      } catch (err) {
+        toast(err.message || "權杖無效", true);
+      }
+    }
+    document.getElementById("auth-submit-btn").addEventListener("click", submitAuthToken);
+    authInput.addEventListener("keydown", e => { if (e.key === "Enter") submitAuthToken(); });
+    logoutBtn.addEventListener("click", async () => {
+      await api("/api/auth/session", { method: "DELETE" });
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      toast("已登出");
+      await refreshAll();
+    });
+
     refreshAll();
-    setInterval(() => { loadHealth(); loadJobs(); }, 5000);
   </script>
 </body>
 </html>

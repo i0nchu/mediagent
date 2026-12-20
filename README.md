@@ -1,29 +1,35 @@
 # Mediagent
 
-Mediagent is a Python 3.12+ command-line media collector. It resolves, downloads,
-packages, deduplicates, and records media without providing a browsing UI or a
-prescribed deployment model.
+Mediagent is a Python 3.12+ media collector with a single-process FastAPI WebUI
+and background worker as its primary entrypoint (plus internal/secondary CLI
+commands). It resolves, downloads, packages, deduplicates, manages target
+subscriptions, and tracks media with explicit tombstone-backed removal. External
+viewers such as Immich remain separate read-only consumers.
 
-## Install
+## Quick Start (WebUI & Docker)
+
+See [`docs/docker-deploy.md`](docs/docker-deploy.md) for Docker Compose deployment.
+For local runs:
 
 ```bash
 git clone https://github.com/i0nchu/mediagent.git
 cd mediagent
-uv sync --locked
+uv sync --locked --extra server --extra video
 cp .env.example .env
+# Recommended when binding beyond localhost (e.g. Tailnet):
+# echo "MEDIAGENT_API_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >> .env
+uv run --locked --extra server --extra video mediagent serve --host 127.0.0.1 --port 8080
 ```
 
-Inputs that require segmented-video extraction can be run with
-`uv run --locked --extra video mediagent add URL`; some stream combinations
-also require the system `ffmpeg` executable.
+Inputs that require segmented-video extraction require the `video` extra and the
+system `ffmpeg` executable.
 
-Pornhub exact-video downloads default to an 8 GiB limit. Set
-`MEDIAGENT_PORNHUB_MAX_MEDIA_BYTES=17179869184` in `.env` for 16 GiB
-(accepted range: 1 MiB–64 GiB, expressed as integer bytes). This applies to
-`add`, `link sync` and Telegram external-link delivery. An explicit
-`link sync URL --max-media-bytes BYTES` takes precedence; process environment
-variables override `.env`. Size checks also bound staging usage. The setting
-does not select a lower quality automatically.
+Pornhub exact-video downloads default to a **16 GiB** limit
+(`DEFAULT_MAX_VIDEO_BYTES`). Set `MEDIAGENT_PORNHUB_MAX_MEDIA_BYTES=17179869184`
+in `.env` to override (accepted range: 1 MiB–64 GiB, expressed as integer
+bytes). An explicit `link sync URL --max-media-bytes BYTES` takes precedence;
+process environment variables override `.env`. Size checks also bound staging
+usage. The setting does not select a lower quality automatically.
 
 Known size-limit failures report `pornhub_media_too_large` with the actual/limit
 bytes and stop automatic link retries. After changing the limit, inspect
@@ -176,8 +182,8 @@ Follow `AGENT.md`. Develop on a focused branch and open a pull request against
 `git diff --check` before review.
 
 The PR quality workflow checks lint, the lockfile, and changed-line whitespace,
-then runs offline tests on Python 3.12 with base dependencies and on Python
-3.12/3.13 with the optional video backend. It also builds the distributions.
+then runs offline tests on Python 3.12 and 3.13 across the base, video, and
+server dependency sets. It also builds the distributions.
 No production credentials or live accounts are needed.
 
 Codex follows the review rules in `AGENTS.md`. Enable automatic review for this

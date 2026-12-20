@@ -8,6 +8,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from mediagent.core import db
 from mediagent.core.intake_policy import classify_failure
@@ -74,16 +75,37 @@ def _row_to_job(row: sqlite3.Row) -> dict[str, Any]:
     }
 
 
+def is_safe_http_url(value: str) -> bool:
+    """Return True if *value* is a plain http(s) URL without userinfo or control chars."""
+
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        return False
+    parsed = urlparse(value)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return False
+    if not parsed.netloc or not parsed.hostname:
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    return True
+
+
 def enqueue_job(
     db_path: Path,
     input_url: str,
     *,
     max_attempts: int = 3,
+    require_http_url: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     cleaned = input_url.strip()
     if not cleaned:
         raise IntakeJobError("empty_input", "URL or media input must not be empty.")
+    if require_http_url and not is_safe_http_url(cleaned):
+        raise IntakeJobError(
+            "invalid_url",
+            "Only http:// or https:// URLs without embedded credentials are accepted.",
+        )
     stamp = (now or datetime.now(UTC)).isoformat()
     job_id = str(uuid.uuid4())
     with db.connect(db_path) as connection:

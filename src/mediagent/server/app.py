@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from mediagent.core import assets, db, intake_jobs, providers, subscriptions
 from mediagent.core.intake_policy import DownloadPolicy
 from mediagent.core.tooling import ToolContext
-from mediagent.server import asset_media
+from mediagent.server import asset_media, auth
 from mediagent.server.worker import BackgroundWorker
 from mediagent.tools.defaults import create_default_registry
+
+_logger = logging.getLogger("mediagent.server")
+
+
+class AuthSessionPayload(BaseModel):
+    token: str = Field(..., min_length=1)
 
 
 class SubmitJobsPayload(BaseModel):
@@ -158,11 +165,57 @@ def create_app(
                 await worker.stop()
 
     app = FastAPI(title="Mediagent", version="0.3.0", lifespan=lifespan)
+    auth_config = auth.AuthConfig.from_env(active_env)
+    app.state.auth_config = auth_config
     app.state.worker = worker
     app.state.db_path = db_path
     app.state.data_dir = data_dir
     app.state.library_dir = library_dir
     app.state.env = active_env
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+        _logger.exception("Unhandled server exception: %s", type(exc).__name__)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": {"code": "internal_error", "message": "Internal server error."}},
+        )
+
+    @app.middleware("http")
+    async def security_and_auth_middleware(request: Request, call_next) -> Response:
+        path = request.url.path
+        method = request.method.upper()
+        if path.startswith("/api/") and not auth.is_public_path(path, method):
+            mechanism = auth_config.authenticate_request(request)
+            if mechanism is None:
+                response: Response = JSONResponse(
+                    status_code=401,
+                    content={"detail": {"code": "unauthorized", "message": "Authentication required."}},
+                )
+                for header_name, header_value in auth.SECURITY_HEADERS.items():
+                    response.headers.setdefault(header_name, header_value)
+                return response
+            if mechanism == "cookie" and not auth.is_same_origin_safe(request):
+                response = JSONResponse(
+                    status_code=403,
+                    content={"detail": {"code": "csrf_rejected", "message": "Cross-origin request rejected."}},
+                )
+                for header_name, header_value in auth.SECURITY_HEADERS.items():
+                    response.headers.setdefault(header_name, header_value)
+                return response
+        elif path == "/api/auth/session" and method == "POST" and not auth.is_same_origin_safe(request):
+            response = JSONResponse(
+                status_code=403,
+                content={"detail": {"code": "csrf_rejected", "message": "Cross-origin request rejected."}},
+            )
+            for header_name, header_value in auth.SECURITY_HEADERS.items():
+                response.headers.setdefault(header_name, header_value)
+            return response
+
+        response = await call_next(request)
+        for header_name, header_value in auth.SECURITY_HEADERS.items():
+            response.headers.setdefault(header_name, header_value)
+        return response
 
     @app.get("/", response_class=HTMLResponse)
     async def index_page() -> HTMLResponse:
@@ -170,11 +223,48 @@ def create_app(
 
         return HTMLResponse(content=render_webui_html())
 
+    @app.post("/api/auth/session")
+    async def api_create_session(payload: AuthSessionPayload, request: Request, response: Response) -> dict[str, Any]:
+        if not auth_config.enabled:
+            return {"authenticated": True, "auth_required": False}
+        if not auth_config.verify_token(payload.token):
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "invalid_token", "message": "Invalid API token."},
+            )
+        is_https = request.url.scheme == "https" or (
+            (request.headers.get("x-forwarded-proto") or "").split(",", 1)[0].strip().lower() == "https"
+        )
+        response.set_cookie(
+            key=auth.SESSION_COOKIE_NAME,
+            value=auth_config.session_cookie_value(),
+            httponly=True,
+            samesite="strict",
+            secure=is_https,
+            path="/",
+        )
+        return {"authenticated": True, "auth_required": True}
+
+    @app.delete("/api/auth/session")
+    async def api_delete_session(response: Response) -> dict[str, Any]:
+        response.delete_cookie(key=auth.SESSION_COOKIE_NAME, path="/", samesite="strict")
+        return {"authenticated": False, "auth_required": auth_config.enabled}
+
     @app.get("/api/health")
-    async def api_health() -> dict[str, Any]:
+    async def api_health(request: Request) -> dict[str, Any]:
         policy = DownloadPolicy.from_env(active_env)
+        authenticated = auth_config.authenticate_request(request) is not None
+        setup = _setup_status(db_path, library_dir, data_dir)
+        if auth_config.enabled and not authenticated:
+            setup = {
+                "completed": setup["completed"],
+                "data_dir_writable": setup["data_dir_writable"],
+                "library_dir_writable": setup["library_dir_writable"],
+            }
         return {
             "status": "ok",
+            "auth_required": auth_config.enabled,
+            "authenticated": authenticated,
             "schema_version": db.get_schema_version(db_path),
             "worker_running": worker.running,
             "recovered_jobs": worker.recovered_jobs,
@@ -186,7 +276,7 @@ def create_app(
                 "audio_max_bytes": policy.audio_max_bytes,
                 "document_max_bytes": policy.document_max_bytes,
             },
-            "setup": _setup_status(db_path, library_dir, data_dir),
+            "setup": setup,
         }
 
     # --- Setup Wizard ---
@@ -223,10 +313,46 @@ def create_app(
 
     @app.post("/api/jobs", status_code=201)
     async def api_submit_jobs(payload: SubmitJobsPayload) -> dict[str, Any]:
-        created: list[dict[str, Any]] = []
+        registry = providers.default_provider_registry()
+        validated_urls: list[str] = []
         for raw_url in payload.urls:
+            cleaned = raw_url.strip()
+            if not cleaned:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "empty_input", "message": "URL must not be empty."},
+                )
+            if not intake_jobs.is_safe_http_url(cleaned):
+                raise HTTPException(
+                    status_code=400,
+                    detail={
+                        "code": "invalid_url",
+                        "message": "Only http:// or https:// URLs without embedded credentials are accepted.",
+                    },
+                )
+            provider_id = providers.detect_provider_for_url(cleaned)
+            if provider_id and not registry.is_enabled(provider_id, db_path=db_path):
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "provider_disabled",
+                        "message": f"Provider '{provider_id}' is disabled.",
+                        "provider_id": provider_id,
+                    },
+                )
+            validated_urls.append(cleaned)
+
+        created: list[dict[str, Any]] = []
+        for cleaned in validated_urls:
             try:
-                created.append(intake_jobs.enqueue_job(db_path, raw_url, max_attempts=payload.max_attempts))
+                created.append(
+                    intake_jobs.enqueue_job(
+                        db_path,
+                        cleaned,
+                        max_attempts=payload.max_attempts,
+                        require_http_url=True,
+                    )
+                )
             except intake_jobs.IntakeJobError as exc:
                 raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from None
         return {"jobs": created, "count": len(created)}
