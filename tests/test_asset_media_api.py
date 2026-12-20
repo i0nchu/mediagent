@@ -434,6 +434,61 @@ class AssetMediaApiTests(unittest.TestCase):
                 )
                 self.assertEqual(bad.status_code, 404)
 
+    def test_range_validation_thumbnail_gc_and_read_only_query_assets(self) -> None:
+        import os
+        import time
+        from unittest.mock import patch
+
+        from mediagent.server import asset_media
+
+        with self.assertRaises(asset_media.AssetMediaError) as ctx:
+            asset_media.parse_byte_range("bytes=abc-def", 100)
+        self.assertEqual(ctx.exception.status_code, 416)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sample = root / "gc_sample.png"
+            sample.write_bytes(PNG_1X1)
+            data_dir = root / "data"
+            library_dir = root / "library"
+            db_path = data_dir / "mediagent.sqlite3"
+            app = create_app(
+                db_path=db_path,
+                data_dir=data_dir,
+                library_dir=library_dir,
+                cwd=root,
+                env={},
+                enable_worker=False,
+            )
+            with TestClient(app) as client:
+                intake_jobs.enqueue_job(db_path, str(sample))
+                asyncio.run(app.state.worker.run_once())
+
+                listed = client.get("/api/assets").json()
+                self.assertEqual(listed["total"], 1)
+                asset_id = listed["assets"][0]["asset_id"]
+                self.assertEqual(client.get(f"/api/assets/{asset_id}/thumbnail").status_code, 200)
+
+            thumb_dir = data_dir / "thumbnails"
+            thumb_dir.mkdir(parents=True, exist_ok=True)
+            orphan_old = thumb_dir / "asset_orphan_0123456789abcdef.webp"
+            orphan_old.write_bytes(b"old")
+            old_ts = time.time() - 3600
+            os.utime(orphan_old, (old_ts, old_ts))
+
+            orphan_recent = thumb_dir / "asset_recent_fedcba9876543210.webp"
+            orphan_recent.write_bytes(b"new")
+
+            result = asset_media.cleanup_thumbnail_cache(db_path, library_dir, data_dir, grace_seconds=60.0)
+            self.assertEqual(result["removed"], 1)
+            self.assertFalse(orphan_old.exists())
+            self.assertTrue(orphan_recent.exists())
+
+            # query_assets must stay read-only and never invoke assets.backfill()
+            with patch("mediagent.server.asset_media.assets.backfill", side_effect=AssertionError("must not backfill on GET")):
+                res = asset_media.query_assets(db_path)
+            self.assertEqual(res["total"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
