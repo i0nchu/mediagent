@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,20 @@ from typing import Any
 from mediagent.core import db, intake_jobs, subscriptions
 from mediagent.core.tooling import ToolContext
 from mediagent.tools.defaults import create_default_registry
+
+_logger = logging.getLogger("mediagent.worker")
+
+
+def _classify_worker_exception(exc: Exception) -> tuple[str, str, dict[str, Any]]:
+    """Map an uncaught worker exception to (error_code, category, details)."""
+
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return "worker_network_error", "network", {"retryable": True}
+    if isinstance(exc, (ValueError, TypeError, KeyError)):
+        return "worker_validation_error", "validation", {"retryable": False}
+    if isinstance(exc, OSError):
+        return "worker_io_error", "runtime", {"retryable": False}
+    return "worker_exception", "runtime", {"retryable": False}
 
 
 class BackgroundWorker:
@@ -25,6 +40,7 @@ class BackgroundWorker:
         env: Mapping[str, str],
         http_client: Any | None = None,
         poll_interval_seconds: float = 2.0,
+        shutdown_timeout_seconds: float = 10.0,
     ) -> None:
         self.db_path = db_path
         self.data_dir = data_dir
@@ -33,9 +49,11 @@ class BackgroundWorker:
         self.env = dict(env)
         self.http_client = http_client
         self.poll_interval_seconds = max(0.1, float(poll_interval_seconds))
+        self.shutdown_timeout_seconds = max(0.1, float(shutdown_timeout_seconds))
         self._writer_lock = asyncio.Lock()
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._prefer_subscription = False
         self.running = False
         self.recovered_jobs = 0
 
@@ -65,11 +83,19 @@ class BackgroundWorker:
         self.running = False
         self._stop_event.set()
         if self._task is not None:
+            task = self._task
+            self._task = None
             try:
-                await self._task
+                await asyncio.wait_for(task, timeout=self.shutdown_timeout_seconds)
+            except TimeoutError:
+                _logger.warning("Background worker did not stop within %.1fs; cancelling.", self.shutdown_timeout_seconds)
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
             except asyncio.CancelledError:
                 pass
-            self._task = None
 
     async def _loop(self) -> None:
         while not self._stop_event.is_set():
@@ -81,28 +107,43 @@ class BackgroundWorker:
             except TimeoutError:
                 continue
 
-    async def run_once(self) -> bool:
-        """Process at most one due intake job or due subscription. Returns True if work ran."""
-
+    async def _try_run_due_job(self) -> bool:
         async with self._writer_lock:
             job = intake_jobs.claim_next_due_job(self.db_path)
-        if job is not None:
-            await self._process_job(job)
-            return True
+        if job is None:
+            return False
+        await self._process_job(job)
+        return True
 
+    async def _try_run_due_subscription(self) -> bool:
         async with self._writer_lock:
             due_subs = subscriptions.list_due_subscriptions(self.db_path, limit=1)
-        if due_subs:
-            sub = due_subs[0]
-            registry = create_default_registry()
-            async with self._writer_lock:
-                await registry.run(
-                    "subscription.run",
-                    {"subscription_id": sub["id"]},
-                    self._context(f"worker-sub-{sub['id'][:8]}"),
-                )
-            return True
+        if not due_subs:
+            return False
+        sub = due_subs[0]
+        registry = create_default_registry()
+        try:
+            await registry.run(
+                "subscription.run",
+                {"subscription_id": sub["id"]},
+                self._context(f"worker-sub-{sub['id'][:8]}"),
+            )
+        except Exception:
+            _logger.exception("Unhandled exception while running subscription %s", sub["id"])
+        return True
 
+    async def run_once(self) -> bool:
+        """Process at most one due intake job or due subscription without starving either."""
+
+        order = (
+            (self._try_run_due_subscription, self._try_run_due_job)
+            if self._prefer_subscription
+            else (self._try_run_due_job, self._try_run_due_subscription)
+        )
+        for runner in order:
+            if await runner():
+                self._prefer_subscription = runner is self._try_run_due_job
+                return True
         return False
 
     async def _process_job(self, job: dict[str, Any]) -> None:
@@ -126,13 +167,15 @@ class BackgroundWorker:
         try:
             result = await registry.run("media.add", {"input": job["input_url"]}, context)
         except Exception as exc:
+            error_code, category, details = _classify_worker_exception(exc)
             async with self._writer_lock:
                 intake_jobs.fail_job(
                     self.db_path,
                     job["id"],
-                    error_code="worker_exception",
+                    error_code=error_code,
                     error_message=f"{type(exc).__name__}: {exc}",
-                    category="network",
+                    category=category,
+                    details=details,
                 )
             return
 

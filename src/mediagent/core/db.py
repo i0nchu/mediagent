@@ -23,6 +23,10 @@ def initialize_database(db_path: Path) -> dict[str, Any]:
         "representations_linked": 0,
     }
     with connect(db_path) as connection:
+        try:
+            connection.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.OperationalError:
+            pass
         previous_version = _schema_version(connection)
         assets_existed = _table_exists(connection, "assets")
         connection.executescript(SCHEMA_SQL)
@@ -120,6 +124,7 @@ def connect(db_path: Path) -> sqlite3.Connection:
     )
     connection.row_factory = sqlite3.Row
     connection.execute(f"PRAGMA busy_timeout = {SQLITE_BUSY_TIMEOUT_MILLISECONDS}")
+    connection.execute("PRAGMA synchronous = NORMAL")
     return connection
 
 
