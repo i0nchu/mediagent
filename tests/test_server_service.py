@@ -279,6 +279,81 @@ class ServerServiceTests(unittest.TestCase):
                 self.assertEqual(logout.status_code, 200)
                 self.assertEqual(client.get("/api/assets").status_code, 401)
 
+    def test_db_wal_mode_and_worker_reliability(self) -> None:
+        from unittest.mock import patch
+
+        from mediagent.server.worker import BackgroundWorker, _classify_worker_exception
+
+        self.assertEqual(_classify_worker_exception(TimeoutError("t"))[:2], ("worker_network_error", "network"))
+        self.assertEqual(_classify_worker_exception(ConnectionError("c"))[2]["retryable"], True)
+        self.assertEqual(_classify_worker_exception(ValueError("v"))[:2], ("worker_validation_error", "validation"))
+        self.assertEqual(_classify_worker_exception(ValueError("v"))[2]["retryable"], False)
+        self.assertEqual(_classify_worker_exception(OSError("io"))[:2], ("worker_io_error", "runtime"))
+        self.assertEqual(_classify_worker_exception(OSError("io"))[2]["retryable"], False)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data_dir = root / "data"
+            library_dir = root / "library"
+            data_dir.mkdir()
+            library_dir.mkdir()
+            db_path = data_dir / "mediagent.db"
+            db.initialize_database(db_path)
+
+            with db.connect(db_path) as conn:
+                journal_mode = str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower()
+                synchronous = int(conn.execute("PRAGMA synchronous").fetchone()[0])
+            self.assertEqual(journal_mode, "wal")
+            self.assertEqual(synchronous, 1)  # NORMAL
+
+            worker = BackgroundWorker(
+                db_path=db_path,
+                data_dir=data_dir,
+                library_dir=library_dir,
+                cwd=root,
+                env={},
+                shutdown_timeout_seconds=0.1,
+            )
+
+            # Subscription runs outside _writer_lock and exceptions do not crash worker.
+            lock_was_free = False
+            events: list[str] = []
+
+            class FakeRegistry:
+                async def run(self, name, args, ctx):
+                    nonlocal lock_was_free
+                    events.append(name)
+                    if name == "subscription.run":
+                        lock_was_free = not worker._writer_lock.locked()
+                        raise RuntimeError("boom")
+                    return None
+
+            async def exercise_alternation() -> None:
+                intake_jobs.enqueue_job(db_path, "https://example.invalid/one.png")
+
+                async def _fake_process_job(_job: dict) -> None:
+                    events.append("job")
+
+                with (
+                    patch("mediagent.server.worker.subscriptions.list_due_subscriptions", return_value=[{"id": "sub_12345678"}]),
+                    patch("mediagent.server.worker.create_default_registry", return_value=FakeRegistry()),
+                    patch.object(worker, "_process_job", new=_fake_process_job),
+                ):
+                    await worker.run_once()
+                    await worker.run_once()
+
+                # Stop cancels a stuck background task after shutdown_timeout_seconds.
+                async def _stuck() -> None:
+                    await asyncio.sleep(30)
+
+                worker._task = asyncio.create_task(_stuck())
+                await worker.stop()
+                self.assertIsNone(worker._task)
+
+            asyncio.run(exercise_alternation())
+            self.assertEqual(events, ["job", "subscription.run"])
+            self.assertTrue(lock_was_free)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -156,6 +156,16 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        try:
+            with db.connect(db_path) as connection:
+                if assets.needs_backfill(connection):
+                    assets.backfill(connection)
+        except Exception:
+            _logger.exception("Asset backfill on startup failed")
+        try:
+            asset_media.cleanup_thumbnail_cache(db_path, library_dir, data_dir, grace_seconds=60.0)
+        except Exception:
+            _logger.exception("Thumbnail cache cleanup on startup failed")
         if enable_worker:
             await worker.start()
         try:
