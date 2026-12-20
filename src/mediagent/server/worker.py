@@ -106,6 +106,21 @@ class BackgroundWorker:
         return False
 
     async def _process_job(self, job: dict[str, Any]) -> None:
+        from mediagent.core import providers
+
+        provider_id = providers.detect_provider_for_url(job["input_url"])
+        if provider_id and not providers.default_provider_registry().is_enabled(provider_id, db_path=self.db_path):
+            async with self._writer_lock:
+                intake_jobs.fail_job(
+                    self.db_path,
+                    job["id"],
+                    error_code="provider_disabled",
+                    error_message=f"Provider '{provider_id}' is disabled.",
+                    category="validation",
+                    details={"provider_id": provider_id, "retryable": False},
+                )
+            return
+
         registry = create_default_registry()
         context = self._context(f"worker-job-{job['id'][:8]}")
         try:

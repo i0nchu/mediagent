@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
+from urllib.parse import urlparse
+
 from mediagent.core import db
 
 
@@ -36,11 +38,24 @@ class ProviderConfigField:
     key: str
     label: str
     env_var: str | None = None
+    env_aliases: tuple[str, ...] = ()
     secret: bool = False
+    required_for_auth: bool = False
     description: str = ""
 
+    def _resolve_env(self, env: Mapping[str, str]) -> tuple[str | None, str | None]:
+        candidates = (self.env_var, *self.env_aliases)
+        for name in candidates:
+            if not name:
+                continue
+            value = env.get(name)
+            if value is not None and str(value).strip():
+                return name, str(value)
+        return None, None
+
     def to_status_dict(self, env: Mapping[str, str], settings: Mapping[str, Any]) -> dict[str, Any]:
-        env_present = bool(self.env_var and str(env.get(self.env_var, "")).strip())
+        matched_env, matched_value = self._resolve_env(env)
+        env_present = matched_env is not None
         setting_present = self.key in settings and settings[self.key] not in (None, "")
         payload: dict[str, Any] = {
             "key": self.key,
@@ -50,11 +65,17 @@ class ProviderConfigField:
             "description": self.description,
             "configured": env_present or setting_present,
         }
+        if self.env_aliases:
+            payload["env_aliases"] = list(self.env_aliases)
+        if matched_env and matched_env != self.env_var:
+            payload["matched_env_var"] = matched_env
+        if self.required_for_auth:
+            payload["required_for_auth"] = True
         if not self.secret:
             if setting_present:
                 payload["value"] = settings[self.key]
-            elif env_present and self.env_var:
-                payload["value"] = env[self.env_var]
+            elif env_present and matched_value is not None:
+                payload["value"] = matched_value
         return payload
 
 
@@ -145,8 +166,8 @@ class ProviderRegistry:
         secret_keys = descriptor.secret_keys()
         safe_settings = {k: v for k, v in raw_settings.items() if k not in secret_keys}
         fields = [field.to_status_dict(env, safe_settings) for field in descriptor.config_fields]
-        secret_fields = [field for field in fields if field["secret"]]
-        auth_configured = all(field["configured"] for field in secret_fields) if secret_fields else True
+        auth_fields = [field for field in fields if field["secret"] or field.get("required_for_auth")]
+        auth_configured = all(field["configured"] for field in auth_fields) if auth_fields else True
 
         unavailable_reason: str | None = None
         if not enabled:
@@ -306,9 +327,10 @@ BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
         capabilities=("exact_link", "subscription", "favorites"),
         required_modules=("instagrapi",),
         config_fields=(
-            ProviderConfigField("username", "Username", env_var="INSTAGRAM_USERNAME"),
-            ProviderConfigField("session_path", "Session Path", env_var="INSTAGRAM_SESSION_PATH"),
-            ProviderConfigField("password", "Password", env_var="INSTAGRAM_PASSWORD", secret=True),
+            ProviderConfigField("username", "Account", env_var="INSTAGRAM_ACCOUNT"),
+            ProviderConfigField("session_path", "Session File", env_var="INSTAGRAM_SESSION_FILE"),
+            ProviderConfigField("profiles", "Profiles", env_var="MEDIAGENT_INSTAGRAM_PROFILES"),
+            ProviderConfigField("password", "Secret", env_var="INSTAGRAM_SECRET", secret=True),
         ),
     ),
     ProviderDescriptor(
@@ -318,9 +340,31 @@ BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
         capabilities=("exact_link", "subscription", "favorites"),
         required_modules=("PIL", "Crypto"),
         config_fields=(
-            ProviderConfigField("username", "Username", env_var="JMCOMIC_USERNAME"),
-            ProviderConfigField("session_path", "Session Path", env_var="JMCOMIC_SESSION_PATH"),
-            ProviderConfigField("password", "Password", env_var="JMCOMIC_PASSWORD", secret=True),
+            ProviderConfigField(
+                "username",
+                "Username",
+                env_var="MEDIAGENT_JMCOMIC_USERNAME",
+                env_aliases=("JMCOMIC_USERNAME", "18COMIC_USERNAME", "19COMIC_USERNAME"),
+            ),
+            ProviderConfigField(
+                "session_path",
+                "Session File",
+                env_var="MEDIAGENT_JMCOMIC_SESSION_FILE",
+                env_aliases=("JMCOMIC_SESSION_FILE", "18COMIC_SESSION_FILE", "19COMIC_SESSION_FILE"),
+            ),
+            ProviderConfigField(
+                "cookie_file",
+                "Cookie File",
+                env_var="MEDIAGENT_JMCOMIC_COOKIE_FILE",
+                env_aliases=("JMCOMIC_COOKIE_FILE", "18COMIC_COOKIE_FILE", "19COMIC_COOKIE_FILE"),
+            ),
+            ProviderConfigField(
+                "password",
+                "Password",
+                env_var="MEDIAGENT_JMCOMIC_PASSWORD",
+                env_aliases=("JMCOMIC_PASSWORD", "18COMIC_PASSWORD", "19COMIC_PASSWORD"),
+                secret=True,
+            ),
         ),
     ),
     ProviderDescriptor(
@@ -330,8 +374,14 @@ BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
         capabilities=("inbox", "exact_link"),
         required_modules=("telethon",),
         config_fields=(
-            ProviderConfigField("inbox_chat", "Inbox Chat", env_var="MEDIAGENT_TELEGRAM_INBOX_CHAT"),
-            ProviderConfigField("session_path", "Session Path", env_var="TELEGRAM_SESSION_PATH"),
+            ProviderConfigField(
+                "inbox_chat",
+                "Inbox Chat",
+                env_var="MEDIAGENT_TELEGRAM_INBOX_CHAT",
+                env_aliases=("MEDIAGENT_TELEGRAM_INBOX_CHAT_ID", "MEDIAGENT_TELEGRAM_INBOX_CHAT_USERNAME"),
+            ),
+            ProviderConfigField("phone_number", "Phone Number", env_var="TELEGRAM_PHONE_NUMBER"),
+            ProviderConfigField("session_path", "Session File", env_var="TELEGRAM_SESSION_FILE"),
             ProviderConfigField("api_id", "API ID", env_var="TELEGRAM_API_ID", secret=True),
             ProviderConfigField("api_hash", "API Hash", env_var="TELEGRAM_API_HASH", secret=True),
         ),
@@ -342,8 +392,10 @@ BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
         description="Exact X/Twitter post resolution via public or self-hosted FxEmbed v2.",
         capabilities=("exact_link",),
         config_fields=(
-            ProviderConfigField("fxembed_base_url", "FxEmbed Base URL", env_var="MEDIAGENT_X_FXEMBED_BASE_URL"),
-            ProviderConfigField("auth_token", "Session Auth Token", env_var="MEDIAGENT_X_AUTH_TOKEN", secret=True),
+            ProviderConfigField("endpoint_mode", "Endpoint Mode", env_var="MEDIAGENT_X_ENDPOINT_MODE"),
+            ProviderConfigField("fxembed_base_url", "Endpoint URL", env_var="MEDIAGENT_X_ENDPOINT_URL"),
+            ProviderConfigField("credentials_file", "Credentials File", env_var="X_CREDENTIALS_FILE"),
+            ProviderConfigField("auth_token", "Access Token", env_var="X_ACCESS_TOKEN", secret=True),
         ),
     ),
     ProviderDescriptor(
@@ -352,7 +404,7 @@ BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
         description="Pixiv exact artwork links and bookmark synchronization.",
         capabilities=("exact_link", "favorites"),
         config_fields=(
-            ProviderConfigField("session_path", "Session Path", env_var="PIXIV_SESSION_PATH"),
+            ProviderConfigField("session_path", "Credentials File", env_var="PIXIV_CREDENTIALS_FILE"),
             ProviderConfigField("refresh_token", "Refresh Token", env_var="PIXIV_REFRESH_TOKEN", secret=True),
         ),
     ),
@@ -363,6 +415,8 @@ BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
         capabilities=("exact_link",),
         config_fields=(
             ProviderConfigField("client_id", "Client ID", env_var="REDDIT_CLIENT_ID"),
+            ProviderConfigField("user_agent", "User Agent", env_var="REDDIT_USER_AGENT", required_for_auth=True),
+            ProviderConfigField("credentials_file", "Credentials File", env_var="REDDIT_CREDENTIALS_FILE"),
             ProviderConfigField("client_secret", "Client Secret", env_var="REDDIT_CLIENT_SECRET", secret=True),
             ProviderConfigField("refresh_token", "Refresh Token", env_var="REDDIT_REFRESH_TOKEN", secret=True),
         ),
@@ -373,8 +427,19 @@ BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
         description="nhentai exact gallery links and CBZ packaging.",
         capabilities=("exact_link",),
         config_fields=(
-            ProviderConfigField("session_path", "Session Path", env_var="NHENTAI_SESSION_PATH"),
-            ProviderConfigField("cookie", "Cookie", env_var="NHENTAI_COOKIE", secret=True),
+            ProviderConfigField(
+                "session_path",
+                "Session File",
+                env_var="MEDIAGENT_NHENTAI_SESSION_FILE",
+                env_aliases=("NHENTAI_SESSION_FILE",),
+            ),
+            ProviderConfigField(
+                "cookie",
+                "Cookie File",
+                env_var="MEDIAGENT_NHENTAI_COOKIE_FILE",
+                env_aliases=("NHENTAI_COOKIE_FILE",),
+                secret=True,
+            ),
         ),
     ),
     ProviderDescriptor(
@@ -389,6 +454,45 @@ BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
         ),
     ),
 )
+
+
+def detect_provider_for_url(url: str) -> str | None:
+    """Best-effort mapping from an HTTP(S) URL to a registered provider ID."""
+
+    from mediagent.platforms.instagram import links as instagram_links
+    from mediagent.platforms.jmcomic import links as jmcomic_links
+    from mediagent.platforms.nhentai import links as nhentai_links
+    from mediagent.platforms.pixiv import links as pixiv_links
+    from mediagent.platforms.pornhub import links as pornhub_links
+    from mediagent.platforms.reddit import links as reddit_links
+    from mediagent.platforms.x import fxembed
+
+    parsed = urlparse(url.strip())
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return None
+    if host in instagram_links.INSTAGRAM_HOSTS:
+        return "instagram"
+    if host in fxembed.X_HOSTS:
+        return "x"
+    if host in pixiv_links.PIXIV_HOSTS:
+        return "pixiv"
+    if host in (
+        reddit_links.REDDIT_PAGE_HOSTS
+        | reddit_links.REDDIT_DIRECT_IMAGE_HOSTS
+        | reddit_links.REDDIT_PREVIEW_IMAGE_HOSTS
+        | reddit_links.REDDIT_DIRECT_VIDEO_HOSTS
+    ):
+        return "reddit"
+    if host in jmcomic_links.SITE_HOSTS or host in jmcomic_links.TRUSTED_COVER_HOSTS:
+        return "jmcomic"
+    if host in nhentai_links.NHENTAI_HOSTS:
+        return "nhentai"
+    if pornhub_links.is_pornhub_host(host):
+        return "pornhub"
+    if host in {"t.me", "telegram.me", "www.t.me"}:
+        return "telegram"
+    return None
 
 
 def default_provider_registry(

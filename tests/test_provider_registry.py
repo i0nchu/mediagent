@@ -7,6 +7,7 @@ from mediagent.core import db
 from mediagent.core.providers import (
     ProviderRegistryError,
     default_provider_registry,
+    detect_provider_for_url,
 )
 from mediagent.core.tooling import ToolContext
 from mediagent.tools.defaults import create_default_registry
@@ -15,7 +16,16 @@ from mediagent.tools.defaults import create_default_registry
 class ProviderRegistryTests(unittest.TestCase):
     def test_builtin_registry_lists_all_providers_and_detects_missing_extra(self) -> None:
         registry = default_provider_registry(module_checker=lambda mod: mod != "yt_dlp")
-        items = registry.list_providers(env={"INSTAGRAM_PASSWORD": "secret-value"})
+        items = registry.list_providers(
+            env={
+                "INSTAGRAM_SECRET": "secret-value",
+                "JMCOMIC_SESSION_FILE": "/tmp/jm.session",
+                "MEDIAGENT_X_ENDPOINT_URL": "https://fx.example/api/2",
+                "REDDIT_CLIENT_SECRET": "r-secret",
+                "REDDIT_REFRESH_TOKEN": "r-refresh",
+                "NHENTAI_COOKIE_FILE": "/tmp/nh.cookies",
+            }
+        )
         by_id = {item["provider_id"]: item for item in items}
 
         self.assertEqual(
@@ -36,6 +46,45 @@ class ProviderRegistryTests(unittest.TestCase):
         self.assertTrue(pw_field["configured"])
         self.assertNotIn("value", pw_field)
         self.assertNotIn("secret-value", str(instagram))
+
+        # Compat aliases match and report matched_env_var without hiding canonical env_var.
+        jm_session = next(f for f in by_id["jmcomic"]["config_fields"] if f["key"] == "session_path")
+        self.assertTrue(jm_session["configured"])
+        self.assertEqual(jm_session["env_var"], "MEDIAGENT_JMCOMIC_SESSION_FILE")
+        self.assertEqual(jm_session["matched_env_var"], "JMCOMIC_SESSION_FILE")
+
+        # X uses actual FxEmbed endpoint env var.
+        x_url = next(f for f in by_id["x"]["config_fields"] if f["key"] == "fxembed_base_url")
+        self.assertTrue(x_url["configured"])
+        self.assertEqual(x_url["env_var"], "MEDIAGENT_X_ENDPOINT_URL")
+
+        # Reddit requires REDDIT_USER_AGENT for auth_configured.
+        self.assertFalse(by_id["reddit"]["auth_configured"])
+        reddit_with_ua = registry.get_provider_status(
+            "reddit",
+            env={
+                "REDDIT_CLIENT_SECRET": "r-secret",
+                "REDDIT_REFRESH_TOKEN": "r-refresh",
+                "REDDIT_USER_AGENT": "mediagent-test/0.3",
+            },
+        )
+        self.assertTrue(reddit_with_ua["auth_configured"])
+
+        # nHentai secret cookie file alias never leaks its value.
+        nh_cookie = next(f for f in by_id["nhentai"]["config_fields"] if f["key"] == "cookie")
+        self.assertTrue(nh_cookie["configured"])
+        self.assertNotIn("value", nh_cookie)
+
+    def test_detect_provider_for_url(self) -> None:
+        self.assertEqual(detect_provider_for_url("https://www.instagram.com/p/ABC/"), "instagram")
+        self.assertEqual(detect_provider_for_url("https://x.com/user/status/123"), "x")
+        self.assertEqual(detect_provider_for_url("https://www.pixiv.net/artworks/42"), "pixiv")
+        self.assertEqual(detect_provider_for_url("https://www.reddit.com/r/pics/comments/abc/"), "reddit")
+        self.assertEqual(detect_provider_for_url("https://18comic.vip/album/123/"), "jmcomic")
+        self.assertEqual(detect_provider_for_url("https://nhentai.net/g/123/"), "nhentai")
+        self.assertEqual(detect_provider_for_url("https://www.pornhub.com/view_video.php?viewkey=1"), "pornhub")
+        self.assertEqual(detect_provider_for_url("https://t.me/channel/1"), "telegram")
+        self.assertIsNone(detect_provider_for_url("https://example.invalid/image.png"))
 
     def test_enable_disable_and_non_secret_settings_persist_in_sqlite(self) -> None:
         with TemporaryDirectory() as directory:

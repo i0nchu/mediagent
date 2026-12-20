@@ -380,6 +380,7 @@ def handle_serve(args: argparse.Namespace) -> int:
     try:
         import uvicorn
 
+        from mediagent.server import auth as server_auth
         from mediagent.server.app import create_app
     except ImportError:
         print(
@@ -390,6 +391,12 @@ def handle_serve(args: argparse.Namespace) -> int:
         return EXIT_VALIDATION_ERROR
 
     context = ToolContext.from_env(dry_run=False, cwd=Path.cwd())
+    if server_auth.is_non_loopback_host(args.host) and not server_auth.AuthConfig.from_env(context.env).enabled:
+        print(
+            f"WARNING: Binding {args.host}:{args.port} without {server_auth.API_TOKEN_ENV} configured. "
+            "WebUI and API requests are unauthenticated.",
+            file=sys.stderr,
+        )
     data_dir = context.data_dir or (Path.cwd() / "data")
     library_dir = context.library_dir or (Path.cwd() / "library")
     db_path = context.db_path or (data_dir / "mediagent.sqlite3")
