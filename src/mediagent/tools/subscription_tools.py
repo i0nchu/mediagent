@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from mediagent.core.filesystem import resolve_placeholders
+from mediagent.core.filesystem import ensure_inside, resolve_placeholders
 from mediagent.core.subscriptions import (
     DEFAULT_INTERVAL_SECONDS,
     SubscriptionError,
@@ -16,6 +17,7 @@ from mediagent.core.subscriptions import (
     list_due_subscriptions,
     list_subscription_runs,
     list_subscriptions,
+    normalize_target,
     update_subscription,
 )
 from mediagent.core.tooling import (
@@ -26,6 +28,8 @@ from mediagent.core.tooling import (
     ToolResult,
     ToolSpec,
 )
+from mediagent.platforms.instagram import auth as instagram_auth
+from mediagent.platforms.instagram import client as instagram_client
 
 
 def definitions() -> list[ToolDefinition]:
@@ -125,6 +129,7 @@ def definitions() -> list[ToolDefinition]:
                     "type": "object",
                     "properties": {
                         "subscription_id": {"type": "string"},
+                        "due_only": {"type": "boolean"},
                         "limit": {"type": "integer"},
                         "db_path": {"type": "string"},
                     },
@@ -139,20 +144,29 @@ def definitions() -> list[ToolDefinition]:
     ]
 
 
-def _resolve_db_path(context: ToolContext, input_data: dict[str, Any]) -> Path | None:
+def _resolve_db_path(context: ToolContext, input_data: dict[str, Any]) -> Path | ToolResult:
     raw = input_data.get("db_path")
     if raw:
-        return Path(resolve_placeholders(str(raw), context.env)).expanduser().resolve()
+        try:
+            path = Path(resolve_placeholders(str(raw), context.env)).expanduser()
+            path = (context.cwd / path).resolve()
+            ensure_inside(path, context.allowed_write_roots())
+            return path
+        except (OSError, ValueError):
+            return ToolResult.failure("unsafe_db_path", "Invalid subscription database path.", category=ErrorCategory.FILESYSTEM)
+    if context.db_path is None:
+        return ToolResult.failure("missing_db_path", "Provide db_path or set MEDIAGENT_DB_PATH.", category=ErrorCategory.VALIDATION)
     return context.db_path
 
 
 async def subscription_add(context: ToolContext, input_data: dict[str, Any]) -> ToolResult:
     db_path = _resolve_db_path(context, input_data)
-    if db_path is None:
-        return ToolResult.failure("missing_db_path", "Provide db_path or set MEDIAGENT_DB_PATH.", category=ErrorCategory.VALIDATION)
-    if context.dry_run:
-        return ToolResult.success({"dry_run": True, "provider": input_data["provider"], "target": input_data["target"]})
+    if isinstance(db_path, ToolResult):
+        return db_path
     try:
+        if context.dry_run:
+            normalized = normalize_target(input_data["provider"], input_data["target_kind"], input_data["target"])
+            return ToolResult.success({"dry_run": True, "provider": normalized.provider, "target": normalized.target_id})
         sub = create_subscription(
             db_path,
             provider=str(input_data["provider"]),
@@ -170,10 +184,10 @@ async def subscription_add(context: ToolContext, input_data: dict[str, Any]) -> 
 
 async def subscription_list(context: ToolContext, input_data: dict[str, Any]) -> ToolResult:
     db_path = _resolve_db_path(context, input_data)
-    if db_path is None:
-        return ToolResult.failure("missing_db_path", "Provide db_path or set MEDIAGENT_DB_PATH.", category=ErrorCategory.VALIDATION)
+    if isinstance(db_path, ToolResult):
+        return db_path
     if input_data.get("due_only"):
-        items = list_due_subscriptions(db_path)
+        items = list_due_subscriptions(db_path, provider=input_data.get("provider"))
     else:
         items = list_subscriptions(
             db_path,
@@ -185,8 +199,10 @@ async def subscription_list(context: ToolContext, input_data: dict[str, Any]) ->
 
 async def subscription_update(context: ToolContext, input_data: dict[str, Any]) -> ToolResult:
     db_path = _resolve_db_path(context, input_data)
-    if db_path is None:
-        return ToolResult.failure("missing_db_path", "Provide db_path or set MEDIAGENT_DB_PATH.", category=ErrorCategory.VALIDATION)
+    if isinstance(db_path, ToolResult):
+        return db_path
+    if context.dry_run:
+        return ToolResult.success({"dry_run": True, "subscription_id": input_data["subscription_id"]})
     try:
         sub = update_subscription(
             db_path,
@@ -203,8 +219,10 @@ async def subscription_update(context: ToolContext, input_data: dict[str, Any]) 
 
 async def subscription_remove(context: ToolContext, input_data: dict[str, Any]) -> ToolResult:
     db_path = _resolve_db_path(context, input_data)
-    if db_path is None:
-        return ToolResult.failure("missing_db_path", "Provide db_path or set MEDIAGENT_DB_PATH.", category=ErrorCategory.VALIDATION)
+    if isinstance(db_path, ToolResult):
+        return db_path
+    if context.dry_run:
+        return ToolResult.success({"dry_run": True, "subscription_id": input_data["subscription_id"]})
     try:
         removed = delete_subscription(db_path, str(input_data["subscription_id"]))
     except SubscriptionError as exc:
@@ -221,7 +239,7 @@ async def _default_executor(context: ToolContext, sub: dict[str, Any]) -> Subscr
 
     if provider == "jmcomic" and kind == "work" and sub.get("source_url"):
         result = await registry.run("comic.link.sync", {"url": sub["source_url"]}, context)
-        if not result.is_success:
+        if not result.is_success or result.data.get("budget_exhausted"):
             return SubscriptionExecutionResult(
                 succeeded=False,
                 error_code=result.error.code if result.error else "comic_sync_failed",
@@ -230,16 +248,20 @@ async def _default_executor(context: ToolContext, sub: dict[str, Any]) -> Subscr
         summary = dict(result.data.get("summary") or {})
         return SubscriptionExecutionResult(
             succeeded=True,
-            items_discovered=int(summary.get("chapters_total") or summary.get("discovered") or 0),
+            items_discovered=int(summary.get("resolved_items") or summary.get("chapters_total") or summary.get("discovered") or 0),
             items_downloaded=int(summary.get("downloaded") or summary.get("chapters_downloaded") or 0),
             items_skipped=int(summary.get("skipped") or 0),
             items_suppressed=int(summary.get("suppressed") or 0),
-            next_cursor=str(summary.get("latest_chapter_id") or sub.get("cursor_value") or ""),
+            next_cursor=summary.get("latest_chapter_id"),
             summary=summary,
         )
 
     if provider == "instagram" and kind == "favorites":
-        result = await registry.run("instagram.saved.sync", {}, context)
+        # Subscription cursors are independent from the CLI's saved feed.
+        request = {"store_cursor": False, "retry_failed": True}
+        if sub.get("cursor_value"):
+            request["cursor"] = sub["cursor_value"]
+        result = await registry.run("instagram.saved.sync", request, context)
         if not result.is_success:
             return SubscriptionExecutionResult(
                 succeeded=False,
@@ -249,29 +271,32 @@ async def _default_executor(context: ToolContext, sub: dict[str, Any]) -> Subscr
         summary = dict(result.data.get("summary") or {})
         return SubscriptionExecutionResult(
             succeeded=True,
-            items_discovered=int(summary.get("discovered") or 0),
+            items_discovered=int(summary.get("collected") or summary.get("discovered") or 0),
             items_downloaded=int(summary.get("downloaded") or 0),
             items_skipped=int(summary.get("skipped") or 0),
             items_suppressed=int(summary.get("suppressed") or 0),
+            next_cursor=summary.get("next_cursor") or "",
             summary=summary,
         )
 
     if provider == "instagram" and kind == "account":
-        client = context.http_client
-        fetcher = getattr(client, "fetch_instagram_account_urls", None)
-        if fetcher is None:
-            return SubscriptionExecutionResult(
-                succeeded=False,
-                error_code="instagram_account_adapter_unavailable",
-                error_message="Instagram target-account feed adapter requires an authenticated Instagram session.",
+        try:
+            discovered_urls, next_cursor = instagram_client.get_account_page(
+                sub["target_id"], cursor=sub.get("cursor_value") or None, env=context.env, cwd=context.cwd,
+                http_client=context.http_client, allowed_roots=context.allowed_write_roots(),
             )
-        discovered_urls, next_cursor = fetcher(sub["target_id"], cursor=sub.get("cursor_value"))
+        except instagram_auth.InstagramPlatformError as exc:
+            return SubscriptionExecutionResult(succeeded=False, error_code=exc.code, error_message=str(exc))
         downloaded = 0
         skipped = 0
         suppressed = 0
         for post_url in discovered_urls:
             add_res = await registry.run("media.add", {"input": post_url}, context)
-            if not add_res.is_success:
+            item_summary = add_res.data.get("summary") or {}
+            if (
+                not add_res.is_success or add_res.data.get("budget_exhausted")
+                or item_summary.get("partial") or item_summary.get("failed")
+            ):
                 return SubscriptionExecutionResult(
                     succeeded=False,
                     items_discovered=len(discovered_urls),
@@ -281,18 +306,18 @@ async def _default_executor(context: ToolContext, sub: dict[str, Any]) -> Subscr
                     error_code=add_res.error.code if add_res.error else "media_add_failed",
                     error_message=add_res.error.message if add_res.error else "Failed to ingest target post.",
                 )
-            item_summary = add_res.data.get("summary") or {}
             downloaded += int(item_summary.get("downloaded") or 0)
-            skipped += int(item_summary.get("skipped") or 0)
-            suppressed += int(item_summary.get("suppressed") or 0)
+            skipped += int(item_summary.get("skipped_items") or item_summary.get("skipped") or 0)
+            suppressed += int(item_summary.get("blocked_purged") or item_summary.get("suppressed") or 0)
         return SubscriptionExecutionResult(
             succeeded=True,
             items_discovered=len(discovered_urls),
             items_downloaded=downloaded,
             items_skipped=skipped,
             items_suppressed=suppressed,
-            next_cursor=next_cursor,
-            summary={"urls": list(discovered_urls)},
+            # Empty cursor starts the next scan at the newest post.
+            next_cursor=next_cursor or "",
+            summary={"posts": len(discovered_urls)},
         )
 
     return SubscriptionExecutionResult(
@@ -304,8 +329,8 @@ async def _default_executor(context: ToolContext, sub: dict[str, Any]) -> Subscr
 
 async def subscription_run(context: ToolContext, input_data: dict[str, Any]) -> ToolResult:
     db_path = _resolve_db_path(context, input_data)
-    if db_path is None:
-        return ToolResult.failure("missing_db_path", "Provide db_path or set MEDIAGENT_DB_PATH.", category=ErrorCategory.VALIDATION)
+    if isinstance(db_path, ToolResult):
+        return db_path
 
     sub_id = input_data.get("subscription_id")
     if sub_id:
@@ -317,22 +342,32 @@ async def subscription_run(context: ToolContext, input_data: dict[str, Any]) -> 
     if context.dry_run:
         return ToolResult.success({"dry_run": True, "subscription_ids": target_ids, "count": len(target_ids)})
 
+    context = replace(context, db_path=db_path)
     results: list[dict[str, Any]] = []
     for target_id in target_ids:
         try:
             updated_sub, run_record = await execute_subscription(
                 db_path,
                 target_id,
+                due_only=not sub_id or bool(input_data.get("due_only")),
                 executor=lambda sub: _default_executor(context, sub),
             )
             results.append({"subscription": updated_sub, "run": run_record})
         except SubscriptionError as exc:
+            if exc.code in {"subscription_not_due", "subscription_running", "subscription_not_found"} and not sub_id:
+                continue
             return ToolResult.failure(exc.code, str(exc), details=exc.details, category=ErrorCategory.VALIDATION)
 
-    return ToolResult.success(
-        {
-            "runs": results,
-            "count": len(results),
-            "history_sample": list_subscription_runs(db_path, target_ids[0], limit=5) if len(target_ids) == 1 else [],
-        }
-    )
+    data = {
+        "runs": results,
+        "count": len(results),
+        "history_sample": list_subscription_runs(db_path, target_ids[0], limit=5) if len(target_ids) == 1 else [],
+    }
+    failed = next((item["run"] for item in results if item["run"]["status"] == "failed"), None)
+    if failed:
+        return ToolResult.failure(
+            failed["error_code"] or "subscription_failed",
+            failed["error_message"] or "Subscription execution failed.",
+            data=data,
+        )
+    return ToolResult.success(data)

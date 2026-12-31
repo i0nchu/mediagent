@@ -178,13 +178,13 @@ def claim(
     lease_duration = int(lease_seconds)
     if lease_duration < 1 or lease_duration > 86_400:
         raise ValueError("Tagging lease must be between 1 and 86400 seconds.")
-    current = _utc(now)
-    timestamp = current.isoformat()
-    lease_expires_at = (current + timedelta(seconds=lease_duration)).isoformat()
     requested_ids = _asset_id_filter(asset_ids)
 
     with db.connect(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
+        current = _utc(now)
+        timestamp = current.isoformat()
+        lease_expires_at = (current + timedelta(seconds=lease_duration)).isoformat()
         canonical_ids: list[str] | None = None
         if requested_ids is not None:
             canonical_ids = []
@@ -317,7 +317,6 @@ def complete(
 ) -> dict[str, Any]:
     """Merge tags and complete a leased job in one transaction."""
 
-    timestamp = _timestamp(now)
     with db.connect(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         return complete_in_connection(
@@ -327,7 +326,7 @@ def complete(
             tags=tags,
             provider=provider,
             model=model,
-            now=timestamp,
+            now=_timestamp(now),
         )
 
 
@@ -350,7 +349,7 @@ def complete_in_connection(
     provider_value = _optional_text(provider, name="provider", limit=200)
     model_value = _optional_text(model, name="model", limit=300)
     timestamp = now or datetime.now(UTC).isoformat()
-    row = _leased_job(connection, job_id=job_id, lease_token=token)
+    row = _leased_job(connection, job_id=job_id, lease_token=token, timestamp=timestamp)
     asset = connection.execute(
         "SELECT state FROM assets WHERE id = ?", (row["asset_id"],)
     ).fetchone()
@@ -410,7 +409,7 @@ def requeue_stale_in_connection(
     current = _utc(now)
     timestamp = current.isoformat()
     next_attempt_at = (current + timedelta(seconds=60)).isoformat()
-    _leased_job(connection, job_id=job_id, lease_token=token)
+    _leased_job(connection, job_id=job_id, lease_token=token, timestamp=timestamp)
     updated = connection.execute(
         """
         UPDATE asset_tagging_jobs
@@ -461,11 +460,11 @@ def fail(
     # code supplies a fixed human-readable diagnostic instead.
     del error
     message = _error_message(code)
-    current = _utc(now)
-    timestamp = current.isoformat()
     with db.connect(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        row = _leased_job(connection, job_id=job_id, lease_token=token)
+        current = _utc(now)
+        timestamp = current.isoformat()
+        row = _leased_job(connection, job_id=job_id, lease_token=token, timestamp=timestamp)
         can_retry = bool(retryable) and int(row["attempt_count"]) < int(row["max_attempts"])
         next_attempt_at = (
             current + timedelta(seconds=_backoff_seconds(int(row["attempt_count"])))
@@ -587,13 +586,19 @@ def _leased_job(
     *,
     job_id: str,
     lease_token: str,
+    timestamp: str,
 ) -> sqlite3.Row:
     row = connection.execute(
         "SELECT * FROM asset_tagging_jobs WHERE id = ?", (job_id,)
     ).fetchone()
     if row is None:
         raise TaggingLeaseLostError(f"Unknown tagging job: {job_id}")
-    if str(row["status"]) != "running" or str(row["lease_token"] or "") != lease_token:
+    if (
+        row["status"] != "running"
+        or row["lease_token"] != lease_token
+        or not row["lease_expires_at"]
+        or row["lease_expires_at"] <= timestamp
+    ):
         raise TaggingLeaseLostError("Tagging job lease is no longer valid.")
     return row
 

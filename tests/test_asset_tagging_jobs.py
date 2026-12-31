@@ -147,6 +147,29 @@ class AssetTaggingJobTests(unittest.TestCase):
                     tags=["old worker"],
                 )
 
+    def test_expired_token_cannot_complete_fail_or_requeue_even_before_reclaim(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "mediagent.sqlite3"
+            asset_id = self._asset(db_path, tags=["manual"])
+            self._enqueue(db_path, asset_id=asset_id)
+            start = datetime(2026, 9, 26, 10, 0, tzinfo=UTC)
+            job = asset_tagging_jobs.claim(db_path, owner="worker", lease_seconds=10, now=start)[0]
+            lease = dict(job_id=job["id"], lease_token=job["lease_token"], now=start + timedelta(seconds=10))
+            with self.assertRaises(asset_tagging_jobs.TaggingLeaseLostError):
+                asset_tagging_jobs.complete(db_path, tags=["stale"], **lease)
+            with self.assertRaises(asset_tagging_jobs.TaggingLeaseLostError):
+                asset_tagging_jobs.fail(db_path, error_code="timeout", error="failed", **lease)
+            with db.connect(db_path) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                with self.assertRaises(asset_tagging_jobs.TaggingLeaseLostError):
+                    asset_tagging_jobs.requeue_stale_in_connection(
+                        connection, input_fingerprint="new", provider="test",
+                        model="test", prompt_version="test", **lease,
+                    )
+                self.assertEqual(assets.get_asset(connection, asset_id)["metadata"]["tags"], ["manual"])
+            reclaimed = asset_tagging_jobs.claim(db_path, owner="next", now=lease["now"])[0]
+            self.assertEqual(reclaimed["attempt_count"], 2)
+
     def test_ready_preflight_finalizes_crashed_last_attempt(self) -> None:
         with TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "mediagent.sqlite3"

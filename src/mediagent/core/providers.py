@@ -33,6 +33,20 @@ class ProviderRegistryError(ValueError):
         self.details = details or {}
 
 
+def _is_endpoint_url(value: str) -> bool:
+    """Check URL shape only. The adapter applies path, network and DNS policy before use."""
+    try:
+        parsed = urlparse(value)
+        parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme in {"http", "https"} and bool(parsed.hostname)
+        and parsed.username is None and parsed.password is None
+        and not parsed.query and not parsed.fragment and not parsed.params
+    )
+
+
 @dataclass(frozen=True)
 class ProviderConfigField:
     key: str
@@ -50,20 +64,18 @@ class ProviderConfigField:
                 continue
             value = env.get(name)
             if value is not None and str(value).strip():
-                return name, str(value)
+                return name, str(value).strip()
         return None, None
 
-    def to_status_dict(self, env: Mapping[str, str], settings: Mapping[str, Any]) -> dict[str, Any]:
+    def to_status_dict(self, env: Mapping[str, str]) -> dict[str, Any]:
         matched_env, matched_value = self._resolve_env(env)
-        env_present = matched_env is not None
-        setting_present = self.key in settings and settings[self.key] not in (None, "")
         payload: dict[str, Any] = {
             "key": self.key,
             "label": self.label,
             "env_var": self.env_var,
             "secret": self.secret,
             "description": self.description,
-            "configured": env_present or setting_present,
+            "configured": matched_env is not None,
         }
         if self.env_aliases:
             payload["env_aliases"] = list(self.env_aliases)
@@ -71,11 +83,8 @@ class ProviderConfigField:
             payload["matched_env_var"] = matched_env
         if self.required_for_auth:
             payload["required_for_auth"] = True
-        if not self.secret:
-            if setting_present:
-                payload["value"] = settings[self.key]
-            elif env_present and matched_value is not None:
-                payload["value"] = matched_value
+        if not self.secret and matched_value is not None and not _contains_secret(self.key, matched_value):
+            payload["value"] = matched_value
         return payload
 
 
@@ -92,6 +101,49 @@ class ProviderDescriptor:
 
     def secret_keys(self) -> frozenset[str]:
         return frozenset(field.key for field in self.config_fields if field.secret)
+
+    def auth_configured(self, env: Mapping[str, str]) -> bool:
+        """Check for one complete configuration without opening credentials or verifying a login."""
+        present = {field.key for field in self.config_fields if field._resolve_env(env)[0]}
+        if self.provider_id == "instagram":
+            if "profiles" in present:
+                from mediagent.platforms.instagram import auth
+
+                try:
+                    aliases = auth._parse_profile_aliases(env[auth.INSTAGRAM_PROFILES_ENV])
+                except auth.InstagramPlatformError:
+                    return False
+                return all(
+                    env.get(f"{auth.INSTAGRAM_PROFILE_ENV_PREFIX}{suffix}_SESSION_FILE", "").strip()
+                    for _, suffix in aliases
+                )
+            return "session_path" in present or (
+                {"username", "password"} <= present and bool(env.get("MEDIAGENT_DATA_DIR", "").strip())
+            )
+        if self.provider_id == "jmcomic":
+            return bool(present & {"cookie_file", "session_path"}) or {"username", "password"} <= present
+        if self.provider_id == "nhentai":
+            return bool(present & {"cookie", "session_path"})
+        if self.provider_id == "telegram":
+            try:
+                api_id = int(env.get("TELEGRAM_API_ID", ""))
+            except ValueError:
+                return False
+            session = "session_path" in present or bool(env.get("MEDIAGENT_DATA_DIR", "").strip())
+            return api_id > 0 and "api_hash" in present and session
+        if self.provider_id == "pixiv":
+            return bool(present & {"refresh_token", "session_path"}) or {"access_token", "expires_at"} <= present
+        if self.provider_id == "reddit":
+            return "user_agent" in present and (
+                bool(present & {"access_token", "credentials_file"}) or {"client_id", "refresh_token"} <= present
+            )
+        if self.provider_id == "x":
+            # The current exact-link adapter uses FxEmbed. Legacy OAuth tokens do not select an endpoint.
+            mode = env.get("MEDIAGENT_X_ENDPOINT_MODE", "public").strip()
+            if mode == "public":
+                return "fxembed_base_url" not in present
+            return mode == "self_hosted" and _is_endpoint_url(env.get("MEDIAGENT_X_ENDPOINT_URL", "").strip())
+        return all(field.key in present for field in self.config_fields if field.secret or field.required_for_auth)
 
 
 def ensure_schema(connection: sqlite3.Connection) -> None:
@@ -164,10 +216,9 @@ class ProviderRegistry:
         enabled = bool(persisted["enabled"]) if persisted is not None else descriptor.default_enabled
         raw_settings = dict(persisted["settings"]) if persisted is not None else {}
         secret_keys = descriptor.secret_keys()
-        safe_settings = {k: v for k, v in raw_settings.items() if k not in secret_keys}
-        fields = [field.to_status_dict(env, safe_settings) for field in descriptor.config_fields]
-        auth_fields = [field for field in fields if field["secret"] or field.get("required_for_auth")]
-        auth_configured = all(field["configured"] for field in auth_fields) if auth_fields else True
+        safe_settings = {k: v for k, v in raw_settings.items() if k not in secret_keys and not _contains_secret(k, v)}
+        # Adapters consume the environment. Persisted preferences remain visible separately.
+        fields = [field.to_status_dict(env) for field in descriptor.config_fields]
 
         unavailable_reason: str | None = None
         if not enabled:
@@ -189,7 +240,7 @@ class ProviderRegistry:
             "optional_extra": descriptor.optional_extra,
             "available": enabled and dependencies_available,
             "unavailable_reason": unavailable_reason,
-            "auth_configured": auth_configured,
+            "auth_configured": descriptor.auth_configured(env),
             "settings": safe_settings,
             "config_fields": fields,
             "updated_at": persisted["updated_at"] if persisted is not None else None,
@@ -236,26 +287,34 @@ class ProviderRegistry:
         *,
         env: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
-        descriptor = self.get_descriptor(provider_id)
-        now = datetime.now(UTC).isoformat()
+        return self.update_settings(db_path, provider_id, {}, enabled=enabled, env=env)
+
+    def apply_setup(
+        self,
+        db_path: Path,
+        enabled_providers: list[str] | None,
+        settings: Mapping[str, Mapping[str, Any]],
+    ) -> None:
+        """Commit all source choices and the setup marker together."""
+        enabled = None if enabled_providers is None else {
+            self.get_descriptor(key).provider_id for key in enabled_providers
+        }
+        updates = {self.get_descriptor(key).provider_id: value for key, value in settings.items()}
         with db.connect(db_path) as connection:
             ensure_schema(connection)
-            existing = connection.execute(
-                "SELECT settings_json FROM provider_settings WHERE provider_id = ?",
-                (descriptor.provider_id,),
-            ).fetchone()
-            settings_json = existing["settings_json"] if existing else "{}"
+            connection.execute("BEGIN IMMEDIATE")
+            for key, descriptor in self._descriptors.items():
+                if enabled is not None or key in updates:
+                    self._write_settings(
+                        connection, descriptor, updates.get(key, {}),
+                        None if enabled is None else key in enabled,
+                    )
             connection.execute(
                 """
-                INSERT INTO provider_settings (provider_id, enabled, settings_json, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(provider_id) DO UPDATE SET
-                    enabled = excluded.enabled,
-                    updated_at = excluded.updated_at
-                """,
-                (descriptor.provider_id, 1 if enabled else 0, settings_json, now),
+                INSERT INTO schema_meta (key, value) VALUES ('phase3_setup_completed', '1')
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """
             )
-        return self.get_provider_status(descriptor.provider_id, db_path=db_path, env=env)
 
     def update_settings(
         self,
@@ -267,8 +326,21 @@ class ProviderRegistry:
         env: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
         descriptor = self.get_descriptor(provider_id)
+        with db.connect(db_path) as connection:
+            ensure_schema(connection)
+            connection.execute("BEGIN IMMEDIATE")
+            self._write_settings(connection, descriptor, settings, enabled)
+        return self.get_provider_status(descriptor.provider_id, db_path=db_path, env=env)
+
+    @staticmethod
+    def _write_settings(
+        connection: sqlite3.Connection,
+        descriptor: ProviderDescriptor,
+        settings: Mapping[str, Any],
+        enabled: bool | None,
+    ) -> None:
         secret_keys = descriptor.secret_keys()
-        disallowed = sorted(k for k in settings if k in secret_keys or _looks_like_secret_key(k))
+        disallowed = sorted(k for k, v in settings.items() if k in secret_keys or _contains_secret(k, v))
         if disallowed:
             raise ProviderRegistryError(
                 "secret_setting_not_allowed",
@@ -276,47 +348,57 @@ class ProviderRegistry:
                 details={"provider_id": descriptor.provider_id, "keys": disallowed},
             )
         now = datetime.now(UTC).isoformat()
-        with db.connect(db_path) as connection:
-            ensure_schema(connection)
-            existing = connection.execute(
-                "SELECT enabled, settings_json FROM provider_settings WHERE provider_id = ?",
-                (descriptor.provider_id,),
-            ).fetchone()
-            current_enabled = bool(existing["enabled"]) if existing else descriptor.default_enabled
-            try:
-                current_settings = json.loads(existing["settings_json"] or "{}") if existing else {}
-                if not isinstance(current_settings, dict):
-                    current_settings = {}
-            except json.JSONDecodeError:
+        existing = connection.execute(
+            "SELECT enabled, settings_json FROM provider_settings WHERE provider_id = ?",
+            (descriptor.provider_id,),
+        ).fetchone()
+        current_enabled = bool(existing["enabled"]) if existing else descriptor.default_enabled
+        try:
+            current_settings = json.loads(existing["settings_json"] or "{}") if existing else {}
+            if not isinstance(current_settings, dict):
                 current_settings = {}
-            for key, value in settings.items():
-                if value is None:
-                    current_settings.pop(key, None)
-                else:
-                    current_settings[key] = value
-            final_enabled = current_enabled if enabled is None else bool(enabled)
-            connection.execute(
-                """
-                INSERT INTO provider_settings (provider_id, enabled, settings_json, updated_at)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(provider_id) DO UPDATE SET
-                    enabled = excluded.enabled,
-                    settings_json = excluded.settings_json,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    descriptor.provider_id,
-                    1 if final_enabled else 0,
-                    json.dumps(current_settings, sort_keys=True),
-                    now,
-                ),
-            )
-        return self.get_provider_status(descriptor.provider_id, db_path=db_path, env=env)
+        except json.JSONDecodeError:
+            current_settings = {}
+        for key, value in settings.items():
+            if value is None:
+                current_settings.pop(key, None)
+            else:
+                current_settings[key] = value
+        final_enabled = current_enabled if enabled is None else bool(enabled)
+        connection.execute(
+            """
+            INSERT INTO provider_settings (provider_id, enabled, settings_json, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(provider_id) DO UPDATE SET
+                enabled = excluded.enabled,
+                settings_json = excluded.settings_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                descriptor.provider_id,
+                1 if final_enabled else 0,
+                json.dumps(current_settings, sort_keys=True),
+                now,
+            ),
+        )
+
+
+
+def _contains_secret(key: str, value: Any) -> bool:
+    if _looks_like_secret_key(key):
+        return True
+    if key == "fxembed_base_url" and isinstance(value, str) and value:
+        return not _is_endpoint_url(value)
+    if isinstance(value, dict):
+        return any(_contains_secret(k, v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_contains_secret("", v) for v in value)
+    return False
 
 
 def _looks_like_secret_key(key: str) -> bool:
     lowered = key.strip().lower()
-    return any(token in lowered for token in ("password", "secret", "token", "cookie", "api_hash", "session_key"))
+    return any(token in lowered for token in ("password", "secret", "token", "cookie", "api_hash", "session_key", "api_key", "authorization"))
 
 
 BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
@@ -377,8 +459,8 @@ BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
             ProviderConfigField(
                 "inbox_chat",
                 "Inbox Chat",
-                env_var="MEDIAGENT_TELEGRAM_INBOX_CHAT",
-                env_aliases=("MEDIAGENT_TELEGRAM_INBOX_CHAT_ID", "MEDIAGENT_TELEGRAM_INBOX_CHAT_USERNAME"),
+                env_var="MEDIAGENT_TELEGRAM_INBOX_CHAT_ID",
+                env_aliases=("MEDIAGENT_TELEGRAM_INBOX_CHAT_USERNAME", "MEDIAGENT_TELEGRAM_INBOX_CHAT"),
             ),
             ProviderConfigField("phone_number", "Phone Number", env_var="TELEGRAM_PHONE_NUMBER"),
             ProviderConfigField("session_path", "Session File", env_var="TELEGRAM_SESSION_FILE"),
@@ -405,6 +487,8 @@ BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
         capabilities=("exact_link", "favorites"),
         config_fields=(
             ProviderConfigField("session_path", "Credentials File", env_var="PIXIV_CREDENTIALS_FILE"),
+            ProviderConfigField("access_token", "Access Token", env_var="PIXIV_ACCESS_TOKEN", secret=True),
+            ProviderConfigField("expires_at", "Token Expiration", env_var="PIXIV_TOKEN_EXPIRES_AT"),
             ProviderConfigField("refresh_token", "Refresh Token", env_var="PIXIV_REFRESH_TOKEN", secret=True),
         ),
     ),
@@ -417,6 +501,7 @@ BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
             ProviderConfigField("client_id", "Client ID", env_var="REDDIT_CLIENT_ID"),
             ProviderConfigField("user_agent", "User Agent", env_var="REDDIT_USER_AGENT", required_for_auth=True),
             ProviderConfigField("credentials_file", "Credentials File", env_var="REDDIT_CREDENTIALS_FILE"),
+            ProviderConfigField("access_token", "Access Token", env_var="REDDIT_ACCESS_TOKEN", secret=True),
             ProviderConfigField("client_secret", "Client Secret", env_var="REDDIT_CLIENT_SECRET", secret=True),
             ProviderConfigField("refresh_token", "Refresh Token", env_var="REDDIT_REFRESH_TOKEN", secret=True),
         ),
@@ -425,7 +510,7 @@ BUILTIN_PROVIDERS: tuple[ProviderDescriptor, ...] = (
         provider_id="nhentai",
         display_name="nhentai",
         description="nhentai exact gallery links and CBZ packaging.",
-        capabilities=("exact_link",),
+        capabilities=("exact_link", "favorites"),
         config_fields=(
             ProviderConfigField(
                 "session_path",
@@ -468,7 +553,7 @@ def detect_provider_for_url(url: str) -> str | None:
     from mediagent.platforms.x import fxembed
 
     parsed = urlparse(url.strip())
-    host = (parsed.hostname or "").strip().lower()
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host:
         return None
     if host in instagram_links.INSTAGRAM_HOSTS:
