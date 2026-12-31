@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -168,7 +169,8 @@ class AuthXToolTests(unittest.TestCase):
         self.assertTrue(result.data["credentials_written"])
         self.assertEqual(written["access_token"], "secret-access")
         self.assertEqual(written["refresh_token"], "secret-refresh")
-        self.assertEqual(mode, 0o600)
+        if os.name == "posix":
+            self.assertEqual(mode, 0o600)
         self.assertNotIn("secret-access", str(result.to_dict()))
         self.assertNotIn("secret-refresh", str(result.to_dict()))
 

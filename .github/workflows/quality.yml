@@ -2,9 +2,9 @@ name: PR quality
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, master]
   push:
-    branches: [main]
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -29,6 +29,9 @@ jobs:
           version: "0.13.12"
           python-version: "3.12"
           enable-cache: true
+      - name: Check browser scripts
+        run: |
+          for file in src/mediagent/server/ui/*.js; do node --check "$file"; done
       - name: Check lockfile
         run: uv lock --check
       - name: Install locked development dependencies

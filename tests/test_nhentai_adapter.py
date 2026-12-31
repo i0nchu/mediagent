@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -166,7 +167,8 @@ class NhentaiSessionTests(unittest.TestCase):
             persisted = path.read_text(encoding="utf-8")
             mode = path.stat().st_mode & 0o777
         self.assertEqual(loaded["access_token"], "test-access-token")
-        self.assertEqual(mode, 0o600)
+        if os.name == "posix":
+            self.assertEqual(mode, 0o600)
         self.assertTrue(persisted.startswith("# Netscape HTTP Cookie File"))
         self.assertNotIn("{", persisted)
 
@@ -177,7 +179,8 @@ class NhentaiSessionTests(unittest.TestCase):
             auth.save_session(_session(), env=env, cwd=Path(temp_dir))
             loaded = auth.load_session(env=env, cwd=Path(temp_dir))
             mode = path.stat().st_mode & 0o777
-        self.assertEqual(mode, 0o600)
+        if os.name == "posix":
+            self.assertEqual(mode, 0o600)
         self.assertEqual(loaded["access_token"], "test-access-token")
 
     def test_refresh_rotates_cookie_and_persists_without_returning_secret(self) -> None:

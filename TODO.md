@@ -1,32 +1,29 @@
 # Mediagent TODO
 
-## Security & Configuration
+## Features
 
-- [x] Optional `MEDIAGENT_API_TOKEN` auth (Bearer, `X-API-Key`, `HttpOnly; SameSite=Strict` session cookie), CSRF origin checks, security headers, and health path redaction
-- [x] Enforce HTTP(S)-only URL submission (no embedded credentials, no local paths) on `POST /api/jobs` and atomic pre-validation
-- [x] Align `core/providers.py` env var checks and aliases with actual platform auth modules and `.env.example`
-- [x] Enforce provider `is_enabled` guard in `POST /api/jobs` and background worker intake
-- [x] Sync package version (`0.3.0`), `README.md`, `docs/docker-deploy.md`, Docker bind default (`127.0.0.1`), CI `uv` pin (`0.13.12`), and Python 3.13 matrix
+- [x] V2 WebUI with page-scoped selection, tag editing, queue results, batch restore, source filters and mobile navigation.
+- [x] Single-process server, optional token authentication, SQLite-backed jobs, provider settings and target subscriptions.
 
-## Server Stability & Scalability
+- [x] Exact X/Twitter post URLs in `add`, with public/self-hosted FxEmbed v2 modes, NSFW support, session-authorized protected posts in self-hosted mode, and managed Asset download, deduplication, and provenance; no paid X Developer API.
 
-- [ ] Enable SQLite WAL + `synchronous=NORMAL` in `core/db.py`
-- [ ] Move `subscription.run` outside worker `_writer_lock`, prevent subscription starvation, fix worker exception classification, and add bounded shutdown timeout
-- [ ] Move `assets.backfill()` out of `GET /api/assets` read path
-- [ ] Atomic thumbnail writes, Range non-numeric error handling (416), and thumbnail cache GC
-- [ ] DB-side filtering/sorting/pagination preserving multi-file expansion and per-entry lifecycle semantics
+- [x] Phase 2 Stage 0: consistent operational logging and CLI result semantics
+- [x] Phase 2 Stage 1: stable Asset identity and migration foundation
+- [x] Phase 2 Stage 2: universal add for URLs and local media
+- [x] Phase 2 Stage 3: Asset removal, restore, retention purge, and permanent content tombstones
+- [x] Phase 2 Stage 4: Asset tags and library search
+- [x] Phase 2 Stage 5: unified add orchestration and durable metadata-only AI tagging
+- [x] OpenAI-compatible Agent Core LLM provider
+- [x] Instagram multi-session fallback for authenticated exact links
+- [x] Unified Telegram inbox intake for links, direct uploads, and forwarded media
+- [x] Pornhub exact-video support through a dedicated yt-dlp-backed adapter
 
-## Platform & Architecture Backlog
+## Bugs
 
-- [ ] Deprecate Telegram Inbox and hide/internalize CLI behind WebUI-first workflows
-- [ ] Complete subscription executors (fix `instagram:account` adapter; add Pixiv/X/nHentai)
-- [ ] Instagram `/stories/` link support
-- [ ] Reddit split video/audio muxing support
-- [ ] Split oversized modules (`telegram_tools.py`, `core/links.py`, `server/webui.py`)
+- [x] Interrupted transfers and repeated provider cursors could be recorded as complete.
+- [x] Retried jobs and subscriptions could receive stale results. A constant queue could starve subscriptions.
+- [x] File moves could outlive failed database writes, and deduplication could reuse changed files.
+- [x] The library hid alternate sources and showed storage hashes instead of original local filenames.
 
-## Completed Foundation
-
-- [x] WebUI visual asset management, thumbnail cache, filters, lightbox, multi-file expansion, and per-entry remove/restore/batch governance
-- [x] Unified intake policy, modular providers, target subscriptions, background worker, and Docker Compose deployment
-- [x] Exact X/Twitter post URLs (FxEmbed v2 public/self-hosted), Pornhub yt-dlp adapter (16 GiB default), Instagram multi-session fallback, JMComic incremental Favorites
-- [x] Consistent `.env` loading and automatic SQLite connection closing
+- [x] Consistent `.env` loading across CLI subcommands, including `library`, `tools`, `link`, and `experimental`, preserving `MEDIAGENT_ENV_FILE` and environment precedence.
+- [x] Close SQLite connections explicitly after transactions; running the offline suite on Python 3.13 emits `ResourceWarning: unclosed database` from connections returned by `core.db.connect`.

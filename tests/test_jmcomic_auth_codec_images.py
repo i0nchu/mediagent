@@ -64,7 +64,8 @@ class JMComicAuthTests(unittest.TestCase):
                 env=env,
                 cwd=Path(directory),
             )
-            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            if os.name == "posix":
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
             loaded = load_session(env=env, cwd=Path(directory))
             self.assertEqual(loaded.cookies["AVS"], "opaque")
             self.assertEqual(loaded.username, "account")
@@ -91,7 +92,8 @@ class JMComicAuthTests(unittest.TestCase):
 
             self.assertEqual(loaded.cookies, {"AVS": "opaque-test-cookie"})
             self.assertEqual(reloaded.cookies, {"AVS": "rotated-test-cookie"})
-            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            if os.name == "posix":
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
             self.assertNotIn("example.com", path.read_text(encoding="utf-8"))
 
     def test_auth_login_replaces_invalid_existing_cookie_file_with_password_session(self) -> None:

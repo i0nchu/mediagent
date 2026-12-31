@@ -1,5 +1,4 @@
 import asyncio
-import sqlite3
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -27,7 +26,7 @@ class CleanupToolTests(unittest.TestCase):
 
             self.assertTrue(result.is_success)
             self.assertTrue(media_path.exists())
-            with sqlite3.connect(db_path) as connection:
+            with db.connect(db_path) as connection:
                 item_row = connection.execute(
                     "SELECT status FROM media_items WHERE platform = 'pixiv' AND remote_id = 'item-1'"
                 ).fetchone()
@@ -102,7 +101,7 @@ class CleanupToolTests(unittest.TestCase):
             )
             self.assertFalse(media_path.exists())
             self.assertTrue(quarantine_path.exists())
-            with sqlite3.connect(db_path) as connection:
+            with db.connect(db_path) as connection:
                 item_row = connection.execute(
                     "SELECT status, downloaded_at FROM media_items WHERE platform = 'pixiv' AND remote_id = 'item-1'"
                 ).fetchone()
@@ -131,7 +130,7 @@ class CleanupToolTests(unittest.TestCase):
             self.assertFalse(result.is_success)
             self.assertEqual(result.error.code, "cleanup_not_confirmed")
             self.assertTrue(media_path.exists())
-            with sqlite3.connect(db_path) as connection:
+            with db.connect(db_path) as connection:
                 item_row = connection.execute(
                     "SELECT status FROM media_items WHERE platform = 'pixiv' AND remote_id = 'item-1'"
                 ).fetchone()

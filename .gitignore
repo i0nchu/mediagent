@@ -26,6 +26,10 @@ dist/
 *.db
 *.log
 
+/data/
+/library/
+/output/playwright/
+.playwright-cli/
 mediagent-data/
 downloads/
 media/

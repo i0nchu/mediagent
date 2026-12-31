@@ -1,32 +1,49 @@
-# Mediagent
+# Mediagent V2
 
-Mediagent is a Python 3.12+ media collector with a single-process FastAPI WebUI
-and background worker as its primary entrypoint (plus internal/secondary CLI
-commands). It resolves, downloads, packages, deduplicates, manages target
+Mediagent is a Python 3.12+ media collector with a CLI and an optional
+single-process FastAPI WebUI and background worker. It resolves, downloads, packages, deduplicates, manages target
 subscriptions, and tracks media with explicit tombstone-backed removal. External
 viewers such as Immich remain separate read-only consumers.
 
-## Quick Start (WebUI & Docker)
+## Start with the library
 
-See [`docs/docker-deploy.md`](docs/docker-deploy.md) for Docker Compose deployment.
-For local runs:
+For Docker Compose, follow the [deployment guide](docs/docker-deploy.md).
+For a local installation, install [uv](https://docs.astral.sh/uv/) and run
 
 ```bash
 git clone https://github.com/i0nchu/mediagent.git
 cd mediagent
 uv sync --locked --extra server --extra video
-cp .env.example .env
-# Recommended when binding beyond localhost (e.g. Tailnet):
-# echo "MEDIAGENT_API_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')" >> .env
 uv run --locked --extra server --extra video mediagent serve --host 127.0.0.1 --port 8080
 ```
+
+Open [the library](http://127.0.0.1:8080). The service defaults to `./data`
+and `./library` when paths are unset. To customize it, copy `.env.example` to
+`.env` and replace the example paths **before** starting. Keep the service
+on loopback unless you set `MEDIAGENT_API_TOKEN` and provide a secure connection.
+Use a single server process per database.
+
+- **新增下載** accepts up to 100 public media or post URLs, one per line.
+  Use **下載佇列** to retry a failed job or open the collected files.
+  Cancelling prevents retries and late job updates. A transfer already in
+  progress may still finish writing media.
+- **媒體庫** searches names, authors and tags. Press `/` to search,
+  use the arrow keys in a preview and press Escape to close it. Multi-select
+  applies to the current page. Changing pages or filters clears selection.
+- **已移除** supports bulk restore. Removing a file leaves its siblings
+  intact. Comics are managed as a whole. Tags apply to the entire asset.
+- **追蹤訂閱** supports Instagram accounts and saved posts with an authorized
+  session, and JMComic works. **快速設定** shows storage status and lets you
+  choose enabled sources. Configure credentials on the server.
+- For CLI-only use, install with `uv sync --locked`. Local paths are
+  supported by `mediagent add` and never accepted by the HTTP job queue.
 
 Inputs that require segmented-video extraction require the `video` extra and the
 system `ffmpeg` executable.
 
 Pornhub exact-video downloads default to a **16 GiB** limit
 (`DEFAULT_MAX_VIDEO_BYTES`). Set `MEDIAGENT_PORNHUB_MAX_MEDIA_BYTES=17179869184`
-in `.env` to override (accepted range: 1 MiB–64 GiB, expressed as integer
+in `.env` to set an explicit limit (accepted range: 1 MiB–64 GiB, expressed as integer
 bytes). An explicit `link sync URL --max-media-bytes BYTES` takes precedence;
 process environment variables override `.env`. Size checks also bound staging
 usage. The setting does not select a lower quality automatically.
@@ -112,9 +129,9 @@ metadata/checksum pass; healthy bytes are reused, and a new pass begins only
 after the previous one completes. Full revalidation and `--overwrite` require
 repair mode. `--overwrite` deliberately replaces selected files on every
 invocation and may repeat earlier chapters when bounded; use revalidation for
-a resumable historical check. Schema 16 adds album/chapter checkpoints without
+a resumable historical check. Schema 16 introduced album/chapter checkpoints without
 assuming old Favorites observations mean downloaded media, moving files or
-reviving removed/purged content. Stop all writers and back up SQLite before upgrading; validate a copy first.
+reviving removed/purged content. V2 retains schema 19 and enables SQLite WAL. Stop all writers and back up the complete database before upgrading. Validate a copy first.
 Rollback requires matching code/database backups; no schema downgrade is provided.
 
 Local files are copied into the managed library. Directories are scanned
@@ -123,7 +140,7 @@ For one imported or downloaded item, the normal output includes its Asset ID;
 use `--json` to inspect every Asset ID returned by a batch operation.
 
 Remove moves every active representation of an Asset below `.trash/mediagent/`
-and records the operation in SQLite. Restore returns recoverable representations.
+and records the operation in SQLite. Restore returns all recoverable representations, including when some files in the same Asset remain active.
 Purge permanently
 deletes removed content older than `MEDIAGENT_TRASH_RETENTION_DAYS` while
 retaining its identity tombstone so the same content is not kept again. A new
@@ -176,8 +193,7 @@ for upstream service configuration.
 
 ## Contributing
 
-Follow `AGENT.md`. Develop on a focused branch and open a pull request against
-`main`. Run `uv sync --locked --group dev`, `uv run --locked ruff check .`,
+Follow `AGENT.md`. Open focused pull requests against `main`. CI also runs for V2 pull requests targeting `master`. Run `uv sync --locked --group dev`, `uv run --locked ruff check .`,
 `uv run --locked python -m unittest discover -s tests`, `uv lock --check`, and
 `git diff --check` before review.
 

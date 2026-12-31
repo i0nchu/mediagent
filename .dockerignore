@@ -1,6 +1,9 @@
 .git
 .gitignore
 .venv
+.tmp
+.playwright-cli
+output
 .ruff_cache
 .pytest_cache
 .kuma

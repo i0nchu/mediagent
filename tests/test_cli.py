@@ -463,7 +463,9 @@ class CliTests(unittest.TestCase):
                 "MEDIAGENT_TELEGRAM_INBOX_CHAT=@fixture_inbox\n",
                 encoding="utf-8",
             )
-            with patch.dict(os.environ, {}, clear=True):
+            # A Windows subprocess requires SystemRoot even in an otherwise empty environment.
+            environment = {"SYSTEMROOT": os.environ["SYSTEMROOT"]} if os.name == "nt" else {}
+            with patch.dict(os.environ, environment, clear=True):
                 tools = self.run_cli(
                     "tools", "run", "core.env.check", "--json", "--input", "-",
                     input_text=json.dumps({"required": ["MEDIAGENT_ENV_REGRESSION"]}),
