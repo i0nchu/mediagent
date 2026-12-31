@@ -19,7 +19,7 @@ from zipfile import BadZipFile, ZipFile
 from PIL import Image, UnidentifiedImageError
 
 from mediagent.core import assets, db, library_content
-from mediagent.core.filesystem import PathSafetyError, ensure_inside
+from mediagent.core.filesystem import PathSafetyError, lexical_path, require_safe_path
 from mediagent.core.storage import extension_from_mime, normalize_extension, safe_storage_segment
 
 
@@ -204,7 +204,7 @@ def discover_files(
         for entry in entries:
             path = Path(entry.path)
             try:
-                if entry.is_symlink():
+                if entry.is_symlink() or path.is_junction():
                     results.append(
                         {
                             "source_path": str(path),
@@ -306,18 +306,18 @@ def _import_file(
         status = "existing" if identity.state == "active" else "blocked"
         repair_target: Path | None = None
         if status == "existing":
-            tracked_path = Path(identity.local_path)
+            tracked_path = lexical_path(Path(identity.local_path))
+            repair_root = _containing_root(tracked_path, configured_library_roots)
+            if repair_root is None:
+                raise PathSafetyError("Tracked repair target is outside configured library roots.")
+            require_safe_path(tracked_path, repair_root, allow_missing=True)
             tracked_healthy = False
-            if tracked_path.is_file() and not tracked_path.is_symlink():
+            if tracked_path.is_file():
                 tracked_checksum, tracked_size = library_content.sha256_checksum(tracked_path)
                 tracked_healthy = tracked_checksum == checksum and tracked_size == size_bytes
             if not tracked_healthy:
-                repair_target = tracked_path.resolve()
-        if repair_target is not None:
-            repair_root = _containing_root(repair_target, configured_library_roots)
-            if repair_root is None:
-                raise PathSafetyError("Tracked repair target is outside configured library roots.")
-            status = "would_repair" if dry_run else "repaired"
+                repair_target = tracked_path
+                status = "would_repair" if dry_run else "repaired"
         if dry_run:
             return _result(
                 source=source,
@@ -485,8 +485,8 @@ def destination_path(
         / f"{timestamp.year:04d}"
         / f"{timestamp.month:02d}"
         / filename
-    ).resolve()
-    ensure_inside(target, [library_root])
+    )
+    require_safe_path(target, library_root, allow_missing=True)
     return target
 
 
@@ -501,9 +501,7 @@ def copy_verified(
 ) -> bool:
     """Copy through a private partial and atomically publish verified bytes."""
 
-    ensure_inside(target, [library_root])
-    if target.is_symlink():
-        raise PathSafetyError("Local import destination must not be a symbolic link.")
+    require_safe_path(target, library_root, allow_missing=True)
     if target.exists():
         checksum, size_bytes = library_content.sha256_checksum(target)
         if checksum == expected_checksum and size_bytes == expected_size:
@@ -511,7 +509,7 @@ def copy_verified(
         if not replace_existing_invalid:
             raise FileExistsError(f"Local import destination contains different content: {target}")
     target.parent.mkdir(parents=True, exist_ok=True)
-    partial = target.with_name(f"{target.name}.{uuid.uuid4().hex}.partial")
+    partial = target.with_name(f".{uuid.uuid4().hex}.partial")
     digest = hashlib.sha256()
     copied = 0
     try:
@@ -525,8 +523,9 @@ def copy_verified(
         actual_checksum = f"sha256:{digest.hexdigest()}"
         if copied != expected_size or actual_checksum != expected_checksum:
             raise BrokenLocalMediaError("Source content changed while it was being copied.")
+        shutil.copystat(source, partial, follow_symlinks=False)
+        require_safe_path(target, library_root, allow_missing=True)
         os.replace(partial, target)
-        shutil.copystat(source, target, follow_symlinks=False)
         return True
     finally:
         if partial.exists():
@@ -587,6 +586,7 @@ def _identity_for_checksum(
                 WHERE cb.checksum = ? AND ar.representation_role = ?
                   AND (
                       le.state = 'active'
+                      OR le.presentation_key = ?
                       OR NOT EXISTS (
                           SELECT 1 FROM library_entries active
                           WHERE active.content_blob_id = cb.id
@@ -596,7 +596,7 @@ def _identity_for_checksum(
                 ORDER BY CASE le.state WHEN 'active' THEN 0 ELSE 1 END, le.created_at, le.id
                 LIMIT 1
                 """,
-                (checksum, representation_role),
+                (checksum, representation_role, library_content.GENERAL_PRESENTATION_KEY),
             ).fetchone()
             if row is None:
                 row = connection.execute(
@@ -788,6 +788,6 @@ def _has_symlink_component(path: Path) -> bool:
     current = Path(path.anchor)
     for part in path.parts[1:]:
         current /= part
-        if current.is_symlink():
+        if current.is_symlink() or current.is_junction():
             return True
     return False

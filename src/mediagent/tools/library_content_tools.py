@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import Any
 
 from mediagent.core import library_content, lifecycle
-from mediagent.core.filesystem import PathSafetyError, ensure_inside, normalize_path
+from mediagent.core.filesystem import (
+    PathSafetyError, ensure_inside, lexical_path, normalize_path, require_safe_path, resolve_placeholders,
+)
 from mediagent.core.storage import default_library_root
 from mediagent.core.tooling import ErrorCategory, Permission, ToolContext, ToolDefinition, ToolResult, ToolSpec
 
@@ -121,7 +123,7 @@ def definitions() -> list[ToolDefinition]:
         ToolDefinition(
             spec=ToolSpec(
                 name="library.asset.restore",
-                description="Restore every recoverable representation of one removed Asset.",
+                description="Restore all recoverable removed files of one Asset.",
                 input_schema={
                     "type": "object",
                     "required": ["asset_id"],
@@ -497,10 +499,11 @@ def rename_library_entry(context: ToolContext, input_data: dict[str, Any]) -> To
     selection = _entry_selection(context, input_data)
     if isinstance(selection, ToolResult):
         return selection
-    db_path, _, entry = selection
+    db_path, library_root, entry = selection
     try:
         result = library_content.rename_entry(
             db_path,
+            library_root=library_root,
             entry_id=str(entry["id"]),
             name=str(input_data["name"]),
             external_ref=input_data.get("external_ref"),
@@ -580,11 +583,11 @@ def _trash_library_root(context: ToolContext, input_data: dict[str, Any]) -> Pat
 
 
 def _managed_path(context: ToolContext, input_data: dict[str, Any], raw_path: str) -> Path:
-    path = normalize_path(raw_path, env=context.env, cwd=context.cwd)
+    path = lexical_path(context.cwd / Path(resolve_placeholders(raw_path, context.env)).expanduser())
     root = _matching_library_root(context, input_data, path)
     if root is None:
         raise PathSafetyError("Path is outside configured library roots.")
-    ensure_inside(path, [root])
+    require_safe_path(path, root, allow_missing=True)
     return path
 
 

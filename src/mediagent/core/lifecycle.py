@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from mediagent.core import assets, db, library_content
+from mediagent.core.filesystem import lexical_path as _lexical_path, require_safe_path as _require_safe_path
 
 
 DEFAULT_TRASH_RETENTION_DAYS = 30
@@ -150,7 +151,7 @@ def remove_asset(
 
 
 def restore_asset(db_path: Path, *, asset_id: str, library_root: Path) -> dict[str, Any]:
-    """Restore every recoverable representation of one removed Asset."""
+    """Restore all removed representations, including those of a partly active Asset."""
 
     _prepare_database(db_path, dry_run=False)
     asset_id = str(assets.load_asset(db_path, asset_id)["id"])
@@ -163,7 +164,7 @@ def restore_asset(db_path: Path, *, asset_id: str, library_root: Path) -> dict[s
     asset, entries = _asset_entries(db_path, asset_id)
     if asset["state"] == "purged":
         raise ValueError("A permanently purged Asset cannot be restored.")
-    if asset["state"] == "active":
+    if asset["state"] == "active" and not any(entry["state"] == "removed" for entry in entries):
         return {
             "changed": False,
             "result": "already_active",
@@ -272,15 +273,8 @@ def restore_asset(db_path: Path, *, asset_id: str, library_root: Path) -> dict[s
                     "UPDATE asset_representations SET active = 1, last_seen_at = ? WHERE library_entry_id = ?",
                     (now, entry_id),
                 )
-            connection.execute(
-                """
-                UPDATE assets
-                SET state = 'active', removed_at = NULL, purged_at = NULL,
-                    purge_reason = NULL, updated_at = ?
-                WHERE id = ?
-                """,
-                (now, asset["id"]),
-            )
+            # A restored archive or original may replace the current primary.
+            assets.refresh_asset_in_transaction(connection, asset_id=asset["id"], now=now)
             operation_state = "cleanup_pending" if duplicate_cleanup else "completed"
             connection.execute(
                 "UPDATE asset_operations SET state = ?, completed_at = ? WHERE id = ?",
@@ -633,32 +627,6 @@ def _trash_boundary(path: Path, *, root: Path, namespace: Path) -> Path:
         return trash_root
     _require_safe_path(candidate, namespace, allow_missing=True)
     return namespace
-
-
-def _lexical_path(path: Path) -> Path:
-    return Path(os.path.abspath(os.fspath(path.expanduser())))
-
-
-def _require_safe_path(path: Path, boundary: Path, *, allow_missing: bool) -> None:
-    candidate = _lexical_path(path)
-    root = _lexical_path(boundary)
-    try:
-        relative = candidate.relative_to(root)
-    except ValueError as exc:
-        raise ValueError("Managed content path is outside its configured boundary.") from exc
-
-    paths = [root, *(root / Path(*relative.parts[:index]) for index in range(1, len(relative.parts) + 1))]
-    for index, component in enumerate(paths):
-        try:
-            metadata = component.lstat()
-        except FileNotFoundError:
-            if allow_missing:
-                return
-            raise ValueError("Managed content is missing or is not a regular file.")
-        if stat.S_ISLNK(metadata.st_mode):
-            raise ValueError("Managed content path contains a symbolic link.")
-        if index < len(paths) - 1 and not stat.S_ISDIR(metadata.st_mode):
-            raise ValueError("Managed content parent is not a directory.")
 
 
 def _require_safe_regular_content(path: Path, boundary: Path, checksum: str) -> None:

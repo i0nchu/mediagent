@@ -1,15 +1,19 @@
 import asyncio
 import hashlib
 import os
+import sqlite3
 import unittest
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from zipfile import ZipFile
 
 from mediagent.core import assets, db, library_content, lifecycle
 from mediagent.core.tooling import ToolContext, ToolValidationError
 from mediagent.tools.defaults import create_default_registry
+from tests.fs_helpers import link_directory, link_file
 
 
 _AUTO_CHECKSUM = object()
@@ -144,6 +148,55 @@ class LibraryContentToolTests(unittest.TestCase):
             with db.connect(db_path) as connection:
                 self.assertEqual(connection.execute("SELECT COUNT(*) FROM content_blobs").fetchone()[0], 1)
 
+    def test_deduplication_never_replaces_good_bytes_with_a_damaged_projection(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root, db_path = self._workspace(temp_dir)
+            chapter = root / "comic-pages" / "first.jpg"
+            chapter.parent.mkdir()
+            chapter.write_bytes(b"original")
+            record = self._record(db_path, chapter, platform="jmcomic", remote_id="first")
+            library_content.adopt_media_file(db_path, file_id=record["id"])
+            chapter.write_bytes(b"tampered")
+
+            incoming = chapter.with_name("second.jpg")
+            incoming.write_bytes(b"original")
+            second = self._record(db_path, incoming, platform="jmcomic", remote_id="second")
+            result = library_content.adopt_media_file(db_path, file_id=second["id"])
+
+            self.assertFalse(result["hardlinked"])
+            self.assertEqual(incoming.read_bytes(), b"original")
+            self.assertEqual(chapter.read_bytes(), b"tampered")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                library_content.scan_plan(db_path)
+
+    def test_removed_original_stays_removed_when_an_identical_comic_page_remains_active(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root, db_path = self._workspace(temp_dir)
+            photo = root / "original.jpg"
+            page = root / "comic-pages" / "page.jpg"
+            page.parent.mkdir()
+            for path, platform in ((photo, "pixiv"), (page, "jmcomic")):
+                path.write_bytes(b"same content")
+                file = self._record(db_path, path, platform=platform, remote_id="1")
+                library_content.adopt_media_file(db_path, file_id=file["id"])
+            original = db.list_media_files(db_path, platform="pixiv")[0]
+            removed = library_content.remove_entry(
+                db_path, entry_id=original["library_entry_id"], library_root=root
+            )
+            repeated = library_content.adopt_media_file(db_path, file_id=original["id"])
+            self.assertTrue(repeated["suppressed"])
+            copy = root / "copy.jpg"
+            copy.write_bytes(b"same content")
+            new = self._record(db_path, copy, platform="telegram", remote_id="2")
+            result = library_content.adopt_media_file(db_path, file_id=new["id"])
+            self.assertTrue(result["suppressed"])
+            self.assertFalse(copy.exists())
+            self.assertEqual(Path(removed["trash_path"]).read_bytes(), b"same content")
+            self.assertEqual(page.read_bytes(), b"same content")
+            library_content.restore_entry(db_path, removal_id=removed["removal_id"])
+            self.assertEqual(photo.read_bytes(), b"same content")
+            self.assertEqual(db.list_media_files(db_path, platform="pixiv")[0]["local_path"], str(photo))
+
     def test_general_projection_hardlinks_when_comic_context_was_seen_first(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root, db_path = self._workspace(temp_dir)
@@ -201,6 +254,23 @@ class LibraryContentToolTests(unittest.TestCase):
             self.assertEqual(len({record["local_path"] for record in records}), 1)
             self.assertTrue(repeated.is_success)
             self.assertEqual(repeated.data["plan"]["applied"]["paths_collapsed"], 0)
+
+    def test_stale_deduplication_scan_cannot_change_metadata_or_discard_a_file(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root, db_path = self._workspace(temp_dir)
+            for name in ("first.jpg", "second.jpg"):
+                photo = root / name
+                photo.write_bytes(b"original")
+                self._record(db_path, photo, platform="pixiv", remote_id=name, checksum=None)
+            plan = library_content.scan_plan(db_path)
+            (root / "second.jpg").write_bytes(b"later content")
+            with self.assertRaisesRegex(ValueError, "changed after planning"):
+                library_content.apply_scan_plan(db_path, plan)
+            self.assertEqual((root / "first.jpg").read_bytes(), b"original")
+            self.assertEqual((root / "second.jpg").read_bytes(), b"later content")
+            for row in db.list_media_files(db_path):
+                self.assertIsNone(row["checksum"])
+                self.assertIsNone(row["library_entry_id"])
 
     def test_legacy_trash_reconcile_imports_removed_state_and_is_idempotent(self) -> None:
         registry = create_default_registry()
@@ -614,6 +684,79 @@ class LibraryContentToolTests(unittest.TestCase):
             self.assertEqual(original.read_bytes(), b"someone-else")
             self.assertTrue(Path(removed.data["trash_path"]).is_file())
 
+    def test_entry_removal_reverses_move_when_commit_fails(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root, db_path = self._workspace(temp_dir)
+            photo = root / "original.jpg"
+            photo.write_bytes(b"original")
+            row = self._record(db_path, photo, platform="pixiv", remote_id="single")
+            adopted = library_content.adopt_media_file(db_path, file_id=row["id"])
+            connect = db.connect
+
+            @contextmanager
+            def fail_after_move(path):
+                with connect(path) as connection:
+                    yield connection
+                    if not photo.exists():
+                        raise sqlite3.OperationalError("commit failed")
+
+            with patch.object(db, "connect", fail_after_move), self.assertRaisesRegex(
+                sqlite3.OperationalError, "commit failed"
+            ):
+                library_content.remove_entry(db_path, entry_id=adopted["entry_id"], library_root=root)
+            self.assertEqual(photo.read_bytes(), b"original")
+            self.assertEqual(assets.load_asset(db_path, adopted["asset_id"])["state"], "active")
+            result = library_content.remove_entry(db_path, entry_id=adopted["entry_id"], library_root=root)
+            self.assertEqual(Path(result["trash_path"]).read_bytes(), b"original")
+
+    def test_entry_transition_is_atomic_on_asset_failure_and_retryable(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root, db_path = self._workspace(temp_dir)
+            photo = root / "original.jpg"
+            photo.write_bytes(b"original")
+            row = self._record(db_path, photo, platform="pixiv", remote_id="single")
+            adopted = library_content.adopt_media_file(db_path, file_id=row["id"])
+            entry_id = adopted["entry_id"]
+            asset_id = adopted["asset_id"]
+
+            def reject_asset_change():
+                with db.connect(db_path) as connection:
+                    connection.execute(
+                        """CREATE TRIGGER reject_change BEFORE UPDATE ON assets
+                           BEGIN SELECT RAISE(ABORT, 'interrupted'); END"""
+                    )
+
+            def check_rollback(expected_state, expected_path):
+                with db.connect(db_path) as connection:
+                    connection.execute("DROP TRIGGER reject_change")
+                    active = connection.execute(
+                        "SELECT active FROM asset_representations WHERE library_entry_id = ?", (entry_id,)
+                    ).fetchone()[0]
+                self.assertEqual(bool(active), expected_state == "active")
+                self.assertEqual(assets.load_asset(db_path, asset_id)["state"], expected_state)
+                stored = db.list_media_files(db_path, platform="pixiv")[0]
+                self.assertEqual(stored["library_state"], expected_state)
+                self.assertEqual(stored["local_path"], str(expected_path))
+                self.assertEqual(expected_path.read_bytes(), b"original")
+
+            reject_asset_change()
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "interrupted"):
+                library_content.remove_entry(db_path, entry_id=entry_id, library_root=root)
+            check_rollback("active", photo)
+            removed = library_content.remove_entry(db_path, entry_id=entry_id, library_root=root)
+            reject_asset_change()
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "interrupted"):
+                library_content.restore_entry(db_path, entry_id=entry_id)
+            self.assertFalse(photo.exists())
+            check_rollback("removed", Path(removed["trash_path"]))
+            library_content.restore_entry(db_path, entry_id=entry_id)
+            self.assertEqual(photo.read_bytes(), b"original")
+            with db.connect(db_path) as connection:
+                pending = connection.execute(
+                    "SELECT count(*) FROM library_operations WHERE state != 'completed'"
+                ).fetchone()[0]
+            self.assertEqual(pending, 0)
+
     def test_remove_recovers_a_planned_operation_after_file_move(self) -> None:
         registry = create_default_registry()
         with TemporaryDirectory() as temp_dir:
@@ -655,14 +798,15 @@ class LibraryContentToolTests(unittest.TestCase):
         with TemporaryDirectory() as temp_dir:
             root, db_path = self._workspace(temp_dir)
             source = root / "photo/tracked.jpg"
-            victim = root / "photo/victim.jpg"
+            victim = root / "victim" / source.name
+            victim.parent.mkdir()
             source.parent.mkdir(parents=True)
             source.write_bytes(b"tracked-content")
             victim.write_bytes(b"victim-content")
             record = self._record(db_path, source, platform="pixiv", remote_id="symlinked")
             adoption = library_content.adopt_media_file(db_path, file_id=record["id"])
             source.unlink()
-            source.symlink_to(victim)
+            link_file(source, victim)
 
             with self.assertRaisesRegex(ValueError, "symbolic link"):
                 library_content.remove_entry(
@@ -671,7 +815,7 @@ class LibraryContentToolTests(unittest.TestCase):
                     library_root=root,
                 )
 
-            self.assertTrue(source.is_symlink())
+            self.assertTrue(source.samefile(victim))
             self.assertEqual(victim.read_bytes(), b"victim-content")
 
     def test_remove_rejects_an_untrusted_planned_target_outside_managed_trash(self) -> None:
@@ -704,6 +848,19 @@ class LibraryContentToolTests(unittest.TestCase):
 
             self.assertEqual(source.read_bytes(), b"tracked-content")
             self.assertEqual(outside.read_bytes(), b"tracked-content")
+
+    def test_rename_refuses_content_drift(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root, db_path = self._workspace(temp_dir)
+            photo = root / "original.jpg"
+            photo.write_bytes(b"original")
+            row = self._record(db_path, photo, platform="pixiv", remote_id="single")
+            adopted = library_content.adopt_media_file(db_path, file_id=row["id"])
+            photo.write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                library_content.rename_entry(db_path, entry_id=adopted["entry_id"], name="changed")
+            self.assertEqual(photo.read_bytes(), b"modified")
+            self.assertFalse((root / "changed.jpg").exists())
 
     def test_rename_recovers_a_planned_operation_after_file_move(self) -> None:
         registry = create_default_registry()
@@ -998,7 +1155,7 @@ class LibraryContentToolTests(unittest.TestCase):
             root, _ = self._workspace(temp_dir)
             outside = Path(temp_dir) / "outside"
             outside.mkdir()
-            (root / ".trash").symlink_to(outside, target_is_directory=True)
+            link_directory(root / ".trash", outside)
 
             with self.assertRaisesRegex(ValueError, "symbolic link"):
                 library_content.prepare_managed_trash(root)
@@ -1017,7 +1174,7 @@ class LibraryContentToolTests(unittest.TestCase):
             source.write_bytes(b"legacy-content")
             self._record(db_path, source, platform="pixiv", remote_id="legacy-symlink")
             source.unlink()
-            (root / ".trash").symlink_to(outside, target_is_directory=True)
+            link_directory(root / ".trash", outside)
 
             with self.assertRaisesRegex(ValueError, "symbolic link"):
                 library_content.legacy_trash_plan(db_path, library_root=root)

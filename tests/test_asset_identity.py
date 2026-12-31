@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from mediagent.core import assets, db, library_content
+from mediagent.core import assets, db, library_content, lifecycle
 
 
 class AssetIdentityTests(unittest.TestCase):
@@ -85,6 +85,34 @@ class AssetIdentityTests(unittest.TestCase):
                     )
                 }
             self.assertEqual(roles, {"source_page", "comic_archive"})
+
+    def test_restore_of_partially_active_asset_recovers_archive_and_primary(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            db_path = root / "mediagent.sqlite3"
+            page = root / "comic-pages" / "001.jpg"
+            archive = root / "comic" / "chapter.cbz"
+            for path in (page, archive):
+                path.parent.mkdir()
+                path.write_bytes(path.name.encode())
+                adopted = self._adopt(
+                    db_path, path, platform="jmcomic", remote_id="chapter",
+                    file_key=path.name, relative_path=path.relative_to(root).as_posix(),
+                )
+            asset_id = adopted["asset_id"]
+            removed = library_content.remove_entry(db_path, entry_id=adopted["entry_id"], library_root=root)
+            partial = assets.load_asset(db_path, asset_id)
+            self.assertEqual(partial["state"], "active")
+            self.assertNotEqual(partial["primary_library_entry_id"], adopted["entry_id"])
+
+            result = lifecycle.restore_asset(db_path, asset_id=asset_id, library_root=root)
+            self.assertEqual(result["paths_restored"], 1)
+            self.assertEqual(result["asset"]["primary_library_entry_id"], adopted["entry_id"])
+            self.assertEqual(archive.read_bytes(), b"chapter.cbz")
+            self.assertEqual(page.read_bytes(), b"001.jpg")
+            self.assertFalse(Path(removed["trash_path"]).exists())
+            repeated = lifecycle.restore_asset(db_path, asset_id=asset_id, library_root=root)
+            self.assertEqual(repeated["result"], "already_active")
 
     def test_inactive_representation_can_remain_in_an_active_multifile_asset(self) -> None:
         with TemporaryDirectory() as temp_dir:

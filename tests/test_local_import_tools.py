@@ -1,5 +1,4 @@
 import asyncio
-import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +10,7 @@ from PIL import Image
 from mediagent.core import assets, db, library_content, local_import
 from mediagent.core.tooling import ToolContext
 from mediagent.tools.defaults import create_default_registry
+from tests.fs_helpers import link_directory, link_file
 
 
 class LocalImportToolTests(unittest.TestCase):
@@ -142,9 +142,9 @@ class LocalImportToolTests(unittest.TestCase):
             self._image(incoming / "good.png", color="purple")
             (incoming / "notes.txt").write_text("not media", encoding="utf-8")
             (incoming / "broken.jpg").write_bytes(b"not a jpeg")
-            outside = root / "outside.png"
+            outside = root / "outside" / "image.png"
             self._image(outside, color="yellow")
-            os.symlink(outside, incoming / "linked.png")
+            link_directory(incoming / "linked", outside.parent)
 
             result = self._run(context, incoming)
 
@@ -265,6 +265,26 @@ class LocalImportToolTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), source.read_bytes())
             self.assertEqual(db.list_media_files(db_path, platform="local")[0]["file_health"], "valid")
 
+    def test_repair_does_not_follow_a_symlink_to_another_library_file(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root, library, db_path, context = self._workspace(temp_dir)
+            source = root / "incoming" / "repair.png"
+            self._image(source, color="navy")
+            imported = self._run(context, source)
+            target = Path(imported.data["results"][0]["target_path"])
+            target.unlink()
+            other = library / "other" / target.name
+            other.parent.mkdir()
+            other.write_bytes(b"preserve")
+            link_file(target, other)
+
+            failed = self._run(context, source)
+            self.assertFalse(failed.is_success)
+            self.assertEqual(failed.data["summary"]["failed"], 1)
+            self.assertEqual(other.read_bytes(), b"preserve")
+            self.assertTrue(target.samefile(other))
+            self.assertEqual(db.list_media_files(db_path, platform="local")[0]["local_path"], str(target))
+
     def test_corrupt_active_content_is_atomically_repaired(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root, _library, _db_path, context = self._workspace(temp_dir)
@@ -337,7 +357,7 @@ class LocalImportToolTests(unittest.TestCase):
             source = real / "sample.png"
             self._image(source, color="cyan")
             alias = root / "alias"
-            os.symlink(real, alias)
+            link_directory(alias, real)
 
             result = self._run(context, alias / "sample.png")
 

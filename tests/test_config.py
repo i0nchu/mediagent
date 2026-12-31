@@ -8,6 +8,24 @@ from mediagent.core.config import load_env_file
 
 
 class EnvFileTests(unittest.TestCase):
+    def test_windows_paths_preserve_unquoted_separators_and_placeholders(self) -> None:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / ".env"
+            path.write_text(
+                "DATA=C:\\Users\\Test Name\\data # comment\n"
+                "LIB=${DATA}\\library\n"
+                "SHARE=\\\\server\\media#1\\images\n"
+                "REL=.\\credentials\\test.json\n"
+                "ESCAPED=one\\ two\n",
+                encoding="utf-8",
+            )
+            values = load_env_file(path, env={})
+        self.assertEqual(values["DATA"], r"C:\Users\Test Name\data")
+        self.assertEqual(values["LIB"], r"C:\Users\Test Name\data\library")
+        self.assertEqual(values["SHARE"], r"\\server\media#1\images")
+        self.assertEqual(values["REL"], r".\credentials\test.json")
+        self.assertEqual(values["ESCAPED"], "one two")
+
     def test_loads_quotes_comments_and_sequential_placeholders(self) -> None:
         with TemporaryDirectory() as directory:
             path = Path(directory) / ".env"

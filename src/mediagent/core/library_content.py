@@ -17,6 +17,7 @@ from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile, ZipInfo
 
 from mediagent.core import db
+from mediagent.core.filesystem import lexical_path as _lexical_path, require_safe_path as _require_safe_path
 
 
 GENERAL_PRESENTATION_KEY = "media"
@@ -40,7 +41,7 @@ def managed_trash_status(library_root: Path) -> dict[str, Any]:
     trash_status = _directory_status(trash_root)
     namespace_status = _directory_status(namespace)
     namespace_safe = False
-    if namespace_status["exists"] and namespace_status["is_directory"] and not namespace_status["is_symlink"]:
+    if namespace_status["is_directory"] and not namespace_status["is_symlink"] and not trash_status["is_symlink"]:
         try:
             namespace.resolve().relative_to(root)
             namespace_safe = True
@@ -75,7 +76,7 @@ def prepare_managed_trash(library_root: Path) -> dict[str, Any]:
     namespace = managed_trash_path(root)
     trash_root = namespace.parent
     for path, label in ((trash_root, "trash root"), (namespace, "managed trash namespace")):
-        if path.is_symlink():
+        if path.is_symlink() or path.is_junction():
             raise ValueError(f"Refusing to use a symbolic link as the {label}: {path}")
         if path.exists() and not path.is_dir():
             raise ValueError(f"The {label} is not a directory: {path}")
@@ -123,7 +124,7 @@ def ensure_target_write_safe(db_path: Path, target_path: Path) -> None:
             """,
             (resolved,),
         ).fetchone()
-    if row is not None and row["state"] == "removed":
+    if row is not None and row["state"] in {"removed", "purged"}:
         raise ValueError("Refusing to overwrite an explicitly removed library entry.")
     if row is not None and target_path.exists() and int(row["source_count"]) > 1:
         raise ValueError(
@@ -166,6 +167,8 @@ def adopt_media_file(db_path: Path, *, file_id: int) -> dict[str, Any]:
         return {"adopted": False, "reason": "not_downloaded_or_missing_checksum", **row}
 
     current_path = _lexical_path(Path(str(row["local_path"]))) if row.get("local_path") else None
+    if current_path is not None:
+        _require_safe_path(current_path, Path(current_path.anchor), allow_missing=True)
     relative_path = str(row.get("library_relative_path") or "") or None
     key = presentation_key(
         platform=str(row["platform"]),
@@ -213,17 +216,34 @@ def adopt_media_file(db_path: Path, *, file_id: int) -> dict[str, Any]:
             JOIN library_entries le ON le.id = ar.library_entry_id
             WHERE le.content_blob_id = ?
               AND le.state IN ('removed', 'purged')
-              AND NOT EXISTS (
+              AND (le.presentation_key = ? OR NOT EXISTS (
                   SELECT 1 FROM library_entries active
                   WHERE active.content_blob_id = le.content_blob_id
                     AND active.state = 'active'
-              )
-            ORDER BY CASE le.state WHEN 'purged' THEN 0 ELSE 1 END, ar.asset_id
+              ))
+            ORDER BY CASE WHEN le.id = ? THEN 0 WHEN le.state = 'purged' THEN 1 ELSE 2 END, ar.asset_id
             LIMIT 1
             """,
-            (blob_id,),
+            (blob_id, key, row.get("library_entry_id")),
         ).fetchone()
         if inactive is not None:
+            if row.get("library_entry_id") == inactive["entry_id"] and (
+                current_path is None or str(current_path) == inactive["trash_path"]
+            ):
+                return {
+                    "adopted": False, "suppressed": True,
+                    "reason": f"{inactive['state']}_content_tombstone",
+                    "state": inactive["state"], "asset_id": inactive["asset_id"],
+                    "entry_id": inactive["entry_id"], "target_path": inactive["trash_path"],
+                }
+            if current_path and connection.execute(
+                """
+                SELECT 1 FROM library_entries
+                WHERE trash_path = ? OR (local_path = ? AND state = 'active')
+                """,
+                (str(current_path), str(current_path)),
+            ).fetchone():
+                raise ValueError("Tombstone suppression cannot discard another managed entry.")
             inactive_asset_id = str(inactive["asset_id"])
             connection.commit()
             return _suppress_inactive_media_file(
@@ -252,6 +272,8 @@ def adopt_media_file(db_path: Path, *, file_id: int) -> dict[str, Any]:
             if existing_entry and str(existing_entry["content_blob_id"]) != blob_id:
                 if current_path is None or not current_path.is_file():
                     return {"adopted": False, "reason": "missing_revised_local_file", **row}
+                canonical_path = _lexical_path(Path(str(existing_entry["local_path"])))
+                _require_safe_path(canonical_path, Path(canonical_path.anchor), allow_missing=True)
                 _require_checksum(current_path, checksum)
                 reference_count = int(
                     connection.execute(
@@ -300,8 +322,9 @@ def adopt_media_file(db_path: Path, *, file_id: int) -> dict[str, Any]:
     if entry is None:
         if current_path is None or not current_path.is_file():
             return {"adopted": False, "reason": "missing_local_file", **row}
-        source = _active_blob_path(db_path, blob_id=blob_id, exclude=current_path)
+        source = _active_blob_path(db_path, blob_id=blob_id, checksum=checksum, exclude=current_path)
         if source is not None:
+            _require_checksum(current_path, checksum)
             hardlinked = _replace_with_hardlink(source=source, target=current_path)
             if hardlinked:
                 bytes_reclaimed = int(row.get("size_bytes") or 0)
@@ -357,18 +380,11 @@ def adopt_media_file(db_path: Path, *, file_id: int) -> dict[str, Any]:
             })
 
     if entry is not None:
-        canonical_path = Path(str(entry["local_path"])).resolve()
-        if entry["state"] == "removed":
-            trash_path = Path(str(entry["trash_path"])).resolve() if entry.get("trash_path") else None
-            if current_path is not None and current_path.is_file():
-                if trash_path is not None and not trash_path.exists():
-                    _move_file(current_path, trash_path)
-                elif trash_path is None or current_path != trash_path:
-                    current_path.unlink()
-                deduplicated = True
-                bytes_reclaimed = int(row.get("size_bytes") or 0)
-            current_path = trash_path if trash_path and trash_path.exists() else None
-        elif entry_content_changed:
+        canonical_path = _lexical_path(Path(str(entry["local_path"])))
+        _require_safe_path(canonical_path, Path(canonical_path.anchor), allow_missing=True)
+        if entry["state"] != "active":
+            raise ValueError("Inactive library content cannot be adopted as active.")
+        if entry_content_changed:
             if current_path is None or not current_path.is_file():
                 return {"adopted": False, "reason": "missing_revised_local_file", **row}
             _require_checksum(current_path, checksum)
@@ -445,7 +461,8 @@ def scan_plan(db_path: Path) -> dict[str, Any]:
         if not raw_path:
             missing.append({"file_id": row["id"], "reason": "missing_local_path"})
             continue
-        path = Path(str(raw_path)).resolve()
+        path = _lexical_path(Path(str(raw_path)))
+        _require_safe_path(path, Path(path.anchor), allow_missing=True)
         if _in_trash(path):
             trash_files_skipped += 1
             continue
@@ -459,12 +476,15 @@ def scan_plan(db_path: Path) -> dict[str, Any]:
             checksum_and_size = sha256_checksum(path)
             hash_cache[physical_identity] = checksum_and_size
         checksum, size_bytes = checksum_and_size
+        if row.get("library_entry_id") and _normalized_checksum(row.get("checksum")) not in (None, checksum):
+            raise ValueError(f"Content checksum changed for tracked library file: {path}")
         files.append(
             {
                 **row,
                 "path": str(path),
                 "actual_checksum": checksum,
                 "actual_size_bytes": size_bytes,
+                "_physical_identity": physical_identity,
                 "presentation_key": presentation_key(
                     platform=str(row["platform"]),
                     remote_id=str(row["remote_id"]),
@@ -606,6 +626,12 @@ def _suppress_inactive_media_file(
 
 
 def apply_scan_plan(db_path: Path, plan: dict[str, Any]) -> dict[str, Any]:
+    for item in plan.get("_files", []):
+        path = _lexical_path(Path(item["path"]))
+        _require_safe_path(path, Path(path.anchor), allow_missing=False)
+        info = path.stat()
+        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != item["_physical_identity"]:
+            raise ValueError("Library content changed after planning. Repeat the scan.")
     db.initialize_database(db_path)
     adopted = 0
     collapsed = 0
@@ -614,12 +640,13 @@ def apply_scan_plan(db_path: Path, plan: dict[str, Any]) -> dict[str, Any]:
     now = datetime.now(UTC).isoformat()
     for item in plan.get("_files", []):
         with db.connect(db_path) as connection:
-            connection.execute(
+            changed = connection.execute(
                 """
                 UPDATE media_files
                 SET checksum = ?, size_bytes = ?, file_health = 'valid',
                     verified_at = ?, updated_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'downloaded' AND local_path = ?
+                  AND checksum IS ? AND library_entry_id IS ?
                 """,
                 (
                     item["actual_checksum"],
@@ -627,8 +654,13 @@ def apply_scan_plan(db_path: Path, plan: dict[str, Any]) -> dict[str, Any]:
                     now,
                     now,
                     item["id"],
+                    item["local_path"],
+                    item["checksum"],
+                    item["library_entry_id"],
                 ),
             )
+            if changed.rowcount != 1:
+                raise ValueError("Library entry changed after planning. Repeat the scan.")
         result = adopt_media_file(db_path, file_id=int(item["id"]))
         if result.get("adopted"):
             adopted += 1
@@ -1235,39 +1267,34 @@ def remove_entry(
     root = library_root.expanduser().resolve()
     source = _lexical_path(Path(str(entry["local_path"])))
     _require_safe_path(source, root, allow_missing=True)
-    if source.exists():
-        _require_safe_regular_content(source, root, str(entry["checksum"]))
     planned = _latest_operation(db_path, entry_id=entry_id, operation_type="remove")
     if planned and planned["state"] == "planned" and planned.get("target_path"):
         namespace = _lexical_path(managed_trash_path(root))
+        _require_safe_path(namespace, root, allow_missing=True)
         planned_source = _lexical_path(Path(str(planned.get("original_path") or "")))
         planned_target = _lexical_path(Path(str(planned["target_path"])))
         if planned_source != source:
             raise ValueError("Remove recovery journal does not match the managed source path.")
         _require_safe_path(planned_target, namespace, allow_missing=True)
-        if planned_target.exists():
-            _require_safe_regular_content(
-                planned_target, namespace, str(entry["checksum"])
-            )
-            if source.exists() and not _same_file(source, planned_target):
-                _require_safe_regular_content(source, root, str(entry["checksum"]))
-                source.unlink()
-            recovered_at = datetime.now(UTC).isoformat()
-            _complete_remove(
-                db_path,
-                entry_id=entry_id,
-                operation_id=str(planned["id"]),
-                trash_path=planned_target,
-                completed_at=recovered_at,
-            )
-            return {
-                "changed": True,
-                "result": "recovered_removed",
-                "removal_id": planned["id"],
-                "original_path": str(source),
-                "trash_path": str(planned_target),
-                "entry": _entry_details(db_path, entry_id),
-            }
+        if planned_target != namespace / planned["id"] / source.relative_to(root):
+            raise ValueError("Remove recovery journal does not match the managed trash path.")
+        ready = planned_target.exists()
+        if source.exists() or not ready:
+            _require_safe_regular_content(source, root, str(entry["checksum"]))
+        if ready:
+            _require_safe_regular_content(planned_target, namespace, str(entry["checksum"]))
+        _transition_entry(
+            db_path, entry=entry, operation_id=str(planned["id"]),
+            source=source, target=planned_target, target_ready=ready,
+        )
+        return {
+            "changed": True,
+            "result": "recovered_removed",
+            "removal_id": planned["id"],
+            "original_path": str(source),
+            "trash_path": str(planned_target),
+            "entry": _entry_details(db_path, entry_id),
+        }
     _require_safe_regular_content(source, root, str(entry["checksum"]))
     trash_namespace = Path(str(prepare_managed_trash(library_root)["managed_path"]))
     operation_id = f"rmv_{uuid.uuid4().hex}"
@@ -1285,13 +1312,9 @@ def remove_entry(
             """,
             (operation_id, entry_id, str(source), str(trash), reason, external_ref, now),
         )
-    _move_file(source, trash)
-    _complete_remove(
-        db_path,
-        entry_id=entry_id,
-        operation_id=operation_id,
-        trash_path=trash,
-        completed_at=now,
+    _transition_entry(
+        db_path, entry=entry, operation_id=operation_id,
+        source=source, target=trash, target_ready=False,
     )
     return {
         "changed": True,
@@ -1327,8 +1350,8 @@ def restore_entry(
     if entry["state"] != "removed":
         raise ValueError("Only a removed library entry can be restored.")
     if removal is not None:
-        current_trash = Path(str(entry.get("trash_path") or "")).resolve()
-        removal_target = Path(str(removal.get("target_path") or "")).resolve()
+        current_trash = _lexical_path(Path(str(entry.get("trash_path") or "")))
+        removal_target = _lexical_path(Path(str(removal.get("target_path") or "")))
         if current_trash != removal_target:
             raise ValueError("Removal identifier is stale for the entry's current removed state.")
 
@@ -1340,52 +1363,19 @@ def restore_entry(
     root, namespace = _managed_boundaries_from_trash_path(source)
     _require_safe_path(target, root, allow_missing=True)
     _require_safe_path(source, namespace, allow_missing=True)
-    if target.exists():
+    target_ready = target.exists()
+    if target_ready:
         _require_safe_regular_content(target, root, checksum)
-        if source.exists() and not _same_file(source, target):
-            _require_safe_regular_content(source, namespace, checksum)
-            source.unlink()
-    elif source.exists():
+    if source.exists():
         _require_safe_regular_content(source, namespace, checksum)
-        _move_file(source, target)
-    else:
-        raise FileNotFoundError(str(source or target))
+    elif not target_ready:
+        raise FileNotFoundError(str(source))
 
     operation_id = f"rst_{uuid.uuid4().hex}"
-    now = datetime.now(UTC).isoformat()
-    with db.connect(db_path) as connection:
-        connection.execute(
-            """
-            INSERT INTO library_operations (
-                id, operation_type, library_entry_id, state, original_path,
-                target_path, metadata_json, created_at, completed_at
-            ) VALUES (?, 'restore', ?, 'completed', ?, ?, ?, ?, ?)
-            """,
-            (
-                operation_id,
-                entry_id,
-                str(source) if source else None,
-                str(target),
-                json.dumps({"removal_id": removal_id}, sort_keys=True),
-                now,
-                now,
-            ),
-        )
-        connection.execute(
-            """
-            UPDATE library_entries
-            SET state = 'active', trash_path = NULL, removed_at = NULL, updated_at = ?
-            WHERE id = ?
-            """,
-            (now, entry_id),
-        )
-        connection.execute(
-            "UPDATE media_files SET local_path = ?, updated_at = ? WHERE library_entry_id = ?",
-            (str(target), now, entry_id),
-        )
-    from mediagent.core import assets
-
-    assets.refresh_for_library_entry(db_path, entry_id)
+    _transition_entry(
+        db_path, entry=entry, operation_id=operation_id, removal_id=removal_id,
+        source=source, target=target, target_ready=target_ready,
+    )
     return {
         "changed": True,
         "result": "restored",
@@ -1402,24 +1392,31 @@ def rename_entry(
     entry_id: str,
     name: str,
     external_ref: str | None = None,
+    library_root: Path | None = None,
 ) -> dict[str, Any]:
     entry = _entry_details(db_path, entry_id)
     if entry is None:
         raise ValueError(f"Unknown library entry: {entry_id}")
     if entry["state"] != "active":
         raise ValueError("Removed library entries must be restored before rename.")
-    source = Path(str(entry["local_path"])).resolve()
+    source = _lexical_path(Path(str(entry["local_path"])))
+    root = library_root.resolve() if library_root else Path(source.anchor)
+    _require_safe_path(source, root, allow_missing=True)
     filename, display_name = _renamed_filename(source, name)
-    target = source.with_name(filename).resolve()
+    target = source.with_name(filename)
+    _require_safe_path(target, root, allow_missing=True)
     if target == source:
         return {"changed": False, "result": "already_named", "entry": entry}
     content_changed = source.suffix.lower() == ".cbz"
+    if source.exists():
+        _require_safe_regular_content(source, root, str(entry["checksum"]))
     planned = _latest_operation(db_path, entry_id=entry_id, operation_type="rename")
     if (
         planned
         and planned["state"] == "planned"
         and planned.get("target_path")
-        and Path(str(planned["target_path"])).resolve() == target
+        and _lexical_path(Path(str(planned.get("original_path") or ""))) == source
+        and _lexical_path(Path(str(planned["target_path"]))) == target
         and target.is_file()
     ):
         if content_changed:
@@ -1427,8 +1424,6 @@ def rename_entry(
         else:
             _require_checksum(target, str(entry["checksum"]))
         if source.is_file() and not _same_file(source, target):
-            if not content_changed:
-                _require_checksum(source, str(entry["checksum"]))
             source.unlink()
         return _complete_rename(
             db_path,
@@ -1494,34 +1489,91 @@ def rename_entry(
     )
 
 
-def _complete_remove(
+def _transition_entry(
     db_path: Path,
     *,
-    entry_id: str,
+    entry: dict[str, Any],
     operation_id: str,
-    trash_path: Path,
-    completed_at: str,
+    source: Path,
+    target: Path,
+    target_ready: bool,
+    removal_id: str | None = None,
 ) -> None:
-    with db.connect(db_path) as connection:
-        connection.execute(
-            """
-            UPDATE library_entries
-            SET state = 'removed', trash_path = ?, removed_at = ?, updated_at = ?
-            WHERE id = ?
-            """,
-            (str(trash_path), completed_at, completed_at, entry_id),
-        )
-        connection.execute(
-            "UPDATE media_files SET local_path = ?, updated_at = ? WHERE library_entry_id = ?",
-            (str(trash_path), completed_at, entry_id),
-        )
-        connection.execute(
-            "UPDATE library_operations SET state = 'completed', completed_at = ? WHERE id = ?",
-            (completed_at, operation_id),
-        )
+    """Commit an entry and its Asset together, compensating a failed file move."""
+
     from mediagent.core import assets
 
-    assets.refresh_for_library_entry(db_path, entry_id)
+    if source == target:
+        raise ValueError("A library entry cannot be its own trash path.")
+    entry_id = entry["id"]
+    restoring = entry["state"] == "removed"
+    now = datetime.now(UTC).isoformat()
+    moved = False
+    duplicate_removed = False
+    try:
+        with db.connect(db_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            changed = connection.execute(
+                """
+                UPDATE library_entries
+                SET state = ?, trash_path = ?, removed_at = ?, updated_at = ?
+                WHERE id = ? AND state = ? AND local_path = ? AND trash_path IS ?
+                  AND content_blob_id = ?
+                """,
+                (
+                    "active" if restoring else "removed",
+                    None if restoring else str(target), None if restoring else now, now,
+                    entry_id, entry["state"], entry["local_path"], entry["trash_path"],
+                    entry["content_blob_id"],
+                ),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("Library entry changed during the requested operation.")
+            connection.execute(
+                "UPDATE media_files SET local_path = ?, updated_at = ? WHERE library_entry_id = ?",
+                (str(target), now, entry_id),
+            )
+            assets.refresh_entry_in_transaction(connection, entry_id, now=now)
+            if restoring:
+                connection.execute(
+                    """
+                    INSERT INTO library_operations (
+                        id, operation_type, library_entry_id, state, original_path,
+                        target_path, metadata_json, created_at, completed_at
+                    ) VALUES (?, 'restore', ?, 'completed', ?, ?, ?, ?, ?)
+                    """,
+                    (operation_id, entry_id, str(source), str(target),
+                     json.dumps({"removal_id": removal_id}), now, now),
+                )
+            else:
+                connection.execute(
+                    "UPDATE library_operations SET state = 'completed', completed_at = ? WHERE id = ?",
+                    (now, operation_id),
+                )
+            # The SQL write lock may have been held by another operation.
+            # Recheck the paths before moving bytes or discarding a duplicate.
+            _require_safe_path(source, Path(source.anchor), allow_missing=target_ready)
+            _require_safe_path(target, Path(target.anchor), allow_missing=not target_ready)
+            if target_ready:
+                if source.exists():
+                    _require_safe_regular_content(target, Path(target.anchor), entry["checksum"])
+                    _require_safe_regular_content(source, Path(source.anchor), entry["checksum"])
+                    source.unlink()
+                    duplicate_removed = True
+            else:
+                if target.exists() or target.is_symlink():
+                    raise FileExistsError(str(target))
+                _move_file(source, target)
+                moved = True
+    except Exception:
+        if moved or duplicate_removed:
+            if source.exists() or source.is_symlink():
+                raise RuntimeError("Library rollback path is occupied. The verified destination was retained.")
+            if moved:
+                _move_file(target, source)
+            else:
+                shutil.copy2(target, source)
+        raise
 
 
 def _complete_rename(
@@ -1664,7 +1716,7 @@ def _downloaded_rows(db_path: Path) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-def _active_blob_path(db_path: Path, *, blob_id: str, exclude: Path) -> Path | None:
+def _active_blob_path(db_path: Path, *, blob_id: str, checksum: str, exclude: Path) -> Path | None:
     with db.connect(db_path) as connection:
         rows = connection.execute(
             """
@@ -1675,9 +1727,15 @@ def _active_blob_path(db_path: Path, *, blob_id: str, exclude: Path) -> Path | N
             (blob_id,),
         ).fetchall()
     for row in rows:
-        path = Path(str(row["local_path"])).resolve()
-        if path != exclude and path.is_file():
-            return path
+        path = _lexical_path(Path(str(row["local_path"])))
+        if path == exclude:
+            continue
+        try:
+            _require_safe_regular_content(path, Path(path.anchor), checksum)
+        except (ValueError, OSError):
+            # A broken projection must never replace a good incoming file.
+            continue
+        return path
     return None
 
 
@@ -1695,10 +1753,6 @@ def _require_checksum(path: Path, expected: str) -> None:
     actual, _ = sha256_checksum(path)
     if actual != expected:
         raise ValueError(f"Content checksum changed for tracked library file: {path}")
-
-
-def _lexical_path(path: Path) -> Path:
-    return Path(os.path.abspath(os.fspath(path.expanduser())))
 
 
 def _require_adoption_path(
@@ -1724,30 +1778,6 @@ def _require_adoption_path(
     _require_safe_regular_content(candidate, root, checksum)
 
 
-def _require_safe_path(path: Path, boundary: Path, *, allow_missing: bool) -> None:
-    candidate = _lexical_path(path)
-    root = _lexical_path(boundary)
-    try:
-        relative = candidate.relative_to(root)
-    except ValueError as exc:
-        raise ValueError("Managed content path is outside its configured boundary.") from exc
-    components = [
-        root,
-        *(root / Path(*relative.parts[:index]) for index in range(1, len(relative.parts) + 1)),
-    ]
-    for index, component in enumerate(components):
-        try:
-            metadata = component.lstat()
-        except FileNotFoundError:
-            if allow_missing:
-                return
-            raise ValueError("Managed content is missing or is not a regular file.")
-        if stat.S_ISLNK(metadata.st_mode):
-            raise ValueError("Managed content path contains a symbolic link.")
-        if index < len(components) - 1 and not stat.S_ISDIR(metadata.st_mode):
-            raise ValueError("Managed content parent is not a directory.")
-
-
 def _require_safe_regular_content(path: Path, boundary: Path, checksum: str) -> None:
     _require_safe_path(path, boundary, allow_missing=False)
     try:
@@ -1767,6 +1797,7 @@ def _managed_boundaries_from_trash_path(path: Path) -> tuple[Path, Path]:
         if parts[index : index + len(marker)] == marker:
             root = Path(*parts[:index])
             namespace = root / MANAGED_TRASH_DIRECTORY
+            _require_safe_path(namespace, root, allow_missing=True)
             _require_safe_path(lexical, namespace, allow_missing=True)
             return root, namespace
     for index, part in enumerate(parts):
@@ -1799,7 +1830,7 @@ def _same_file(left: Path, right: Path) -> bool:
 def _replace_with_hardlink(*, source: Path, target: Path) -> bool:
     if _same_file(source, target):
         return False
-    temporary = target.with_name(f".{target.name}.mediagent-link-{uuid.uuid4().hex}.partial")
+    temporary = target.with_name(f".mediagent-link-{uuid.uuid4().hex}.partial")
     try:
         os.link(source, temporary)
         os.replace(temporary, target)
@@ -1818,10 +1849,13 @@ def _move_file(source: Path, target: Path) -> None:
     except OSError as exc:
         if exc.errno != errno.EXDEV:
             raise
-        temporary = target.with_name(f".{target.name}.mediagent-move-{uuid.uuid4().hex}.partial")
-        shutil.copy2(source, temporary)
-        os.replace(temporary, target)
-        source.unlink()
+        temporary = target.with_name(f".mediagent-move-{uuid.uuid4().hex}.partial")
+        try:
+            shutil.copy2(source, temporary)
+            os.replace(temporary, target)
+            source.unlink()
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def _directory_status(path: Path) -> dict[str, Any]:
@@ -1829,7 +1863,7 @@ def _directory_status(path: Path) -> dict[str, Any]:
     result: dict[str, Any] = {
         "exists": exists,
         "is_directory": path.is_dir() if exists else False,
-        "is_symlink": path.is_symlink(),
+        "is_symlink": path.is_symlink() or path.is_junction(),
         "writable": os.access(path, os.W_OK) if exists else False,
         "searchable": os.access(path, os.X_OK) if exists else False,
         "uid": None,
@@ -1884,13 +1918,13 @@ def _renamed_filename(source: Path, name: str) -> tuple[str, str]:
 
 
 def _rewrite_cbz_title(*, source: Path, target: Path, title: str) -> None:
-    partial = target.with_name(f".{target.name}.mediagent-rename-{uuid.uuid4().hex}.partial")
+    partial = target.with_name(f".mediagent-rename-{uuid.uuid4().hex}.partial")
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
         with ZipFile(source, "r") as input_archive, ZipFile(partial, "w", allowZip64=True) as output_archive:
             found_comic_info = False
             for info in input_archive.infolist():
-                content = input_archive.read(info.filename)
+                content = input_archive.read(info)
                 if info.filename == "ComicInfo.xml":
                     root = ElementTree.fromstring(content)
                     title_element = root.find("Title")

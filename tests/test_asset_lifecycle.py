@@ -16,6 +16,7 @@ from mediagent.core.tooling import ToolContext
 from mediagent.tools import link_tools, pixiv_tools, telegram_tools
 from mediagent.tools.defaults import create_default_registry
 from mediagent.tools.pixiv_library_tools import _comic_package_plan
+from tests.fs_helpers import link_directory, link_file
 
 
 class AssetLifecycleTests(unittest.TestCase):
@@ -315,7 +316,7 @@ class AssetLifecycleTests(unittest.TestCase):
             outside_path = outside / relative
             outside_path.parent.mkdir(parents=True)
             outside_path.write_bytes((saved_namespace / relative).read_bytes())
-            namespace.symlink_to(outside, target_is_directory=True)
+            link_directory(namespace, outside)
 
             with self.assertRaisesRegex(ValueError, "symbolic link"):
                 lifecycle.purge_trash(
@@ -762,11 +763,11 @@ class AssetLifecycleTests(unittest.TestCase):
                 dry_run=False,
                 now=datetime.now(UTC) + timedelta(seconds=1),
             )
-            outside = root / "outside.png"
+            outside = root / "outside" / "linked.png"
+            outside.parent.mkdir()
             outside.write_bytes(source.read_bytes())
             linked = library / "example" / "linked.png"
-            linked.parent.mkdir(parents=True)
-            linked.symlink_to(outside)
+            link_file(linked, outside)
             checksum, size = library_content.sha256_checksum(outside)
             db.upsert_media_item(
                 db_path,
@@ -797,7 +798,7 @@ class AssetLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "symbolic link"):
                 library_content.adopt_media_file(db_path, file_id=int(record["id"]))
 
-            self.assertTrue(linked.is_symlink())
+            self.assertTrue(linked.samefile(outside))
             self.assertTrue(outside.is_file())
 
     def test_new_url_with_removed_bytes_does_not_implicitly_restore(self) -> None:

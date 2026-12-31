@@ -12,6 +12,7 @@ from mediagent.core.filesystem import PathSafetyError, resolve_placeholders
 
 
 ENV_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_WINDOWS_PATH = re.compile(r"^(?:[A-Za-z]:|\\|\.\.?|\$\{[A-Za-z_][A-Za-z0-9_]*\})\\")
 
 
 class EnvFileError(ValueError):
@@ -53,6 +54,10 @@ def load_env_file(
 
 
 def _parse_value(raw_value: str) -> str:
+    # POSIX shell escaping would consume the separators of an unquoted Windows path.
+    unquoted = raw_value.strip()
+    if _WINDOWS_PATH.match(unquoted):
+        return re.split(r"\s+#", unquoted, maxsplit=1)[0]
     lexer = shlex.shlex(raw_value, posix=True)
     lexer.whitespace_split = True
     lexer.commenters = "#"
