@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import importlib.util
 import re
 import tempfile
@@ -62,6 +64,57 @@ class WebUITests(unittest.TestCase):
                 # Offline-first: zero external CDN scripts/styles
                 self.assertNotIn("https://cdn.", html)
                 self.assertNotIn("unpkg.com", html)
+
+    def test_bundled_workspace_matches_script_policy_and_navigation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = create_app(db_path=root / "library.db", data_dir=root, library_dir=root / "media", enable_worker=False)
+            with TestClient(app) as client:
+                page = client.get("/")
+                html = page.text
+                script, = re.findall(r"<script>(.*?)</script>", html, re.S)
+                digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+                self.assertIn(f"script-src 'sha256-{digest}'", page.headers["content-security-policy"])
+                self.assertNotIn("onerror=", html)
+                markup = html.split("<script>")[0]
+                identifiers = re.findall(r' id="([\w-]+)"', markup)
+                self.assertEqual(len(identifiers), len(set(identifiers)))
+                for target in re.findall(r'data-open="([\w-]+)"', markup):
+                    self.assertIn(f'<dialog id="{target}"', markup)
+                for name in ("#library", "#trash", "#queue", "#subscriptions", "#providers"):
+                    self.assertIn(f'href="{name}"', markup)
+                self.assertEqual(app.version, "2.0.0")
+
+    def test_setup_is_atomic_and_provider_responses_do_not_include_env_values(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app = create_app(
+                db_path=root / "library.db", data_dir=root, library_dir=root / "media",
+                env={"INSTAGRAM_ACCOUNT": "private-profile"}, enable_worker=False,
+            )
+            with TestClient(app) as client:
+                before = client.get("/api/providers")
+                self.assertNotIn("private-profile", before.text)
+                failed = client.post("/api/setup", json={
+                    "enabled_providers": [],
+                    "provider_settings": {"jmcomic": {"nested": [{"api_key": "fixture"}]}},
+                })
+                self.assertEqual(failed.status_code, 400)
+                self.assertFalse(client.get("/api/setup").json()["completed"])
+                self.assertEqual(client.get("/api/providers").json(), before.json())
+                self.assertEqual(client.post("/api/setup", json={"enabled_providers": ["typo"]}).status_code, 400)
+                self.assertEqual(client.get("/api/providers/instagram").json()["provider"]["subscription_targets"],
+                                 ["account", "favorites"])
+                self.assertEqual(client.get("/api/providers/jmcomic").json()["provider"]["subscription_targets"],
+                                 ["work"])
+                self.assertEqual(client.post("/api/jobs", json={"urls": ["https://example.test"] * 101}).status_code, 422)
+                rejected = client.post("/api/jobs", json={"urls": [
+                    "https://example.test/photo.jpg", "http://example.test/other.jpg",
+                ]})
+                self.assertEqual(rejected.status_code, 400)
+                self.assertEqual(rejected.json()["detail"]["index"], 2)
+                self.assertEqual(client.get("/api/jobs").json()["jobs"], [])
+
 
 
 if __name__ == "__main__":

@@ -118,7 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
     remove.add_argument("--json", action="store_true", help="Emit complete machine-readable JSON.")
     remove.set_defaults(handler=handle_asset_remove)
 
-    restore = subcommands.add_parser("restore", help="Restore one removed Asset.")
+    restore = subcommands.add_parser("restore", help="Restore the removed files of one Asset.")
     restore.add_argument("asset_id", help="Stable Mediagent Asset identifier.")
     restore.add_argument("--json", action="store_true", help="Emit complete machine-readable JSON.")
     restore.set_defaults(handler=handle_asset_restore)

@@ -113,7 +113,7 @@ class ServerServiceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             app, db_path, _data_dir, _library_dir = self._make_app(root, enable_worker=False)
-            job = intake_jobs.enqueue_job(db_path, "https://example.invalid/video.mp4", max_attempts=1)
+            job = intake_jobs.enqueue_job(db_path, "https://example.invalid/video.mp4", max_attempts=2)
             claimed = intake_jobs.claim_next_due_job(db_path)
             self.assertEqual(claimed["status"], "running")
 
@@ -123,9 +123,11 @@ class ServerServiceTests(unittest.TestCase):
             self.assertEqual(intake_jobs.get_job(db_path, job["id"])["status"], "pending")
 
             # Fail and manually retry, then cancel via API
+            reclaimed = intake_jobs.claim_next_due_job(db_path)
             intake_jobs.fail_job(
                 db_path,
                 job["id"],
+                attempt=reclaimed["attempts"],
                 error_code="http_timeout",
                 error_message="timed out",
                 category="network",
@@ -178,6 +180,27 @@ class ServerServiceTests(unittest.TestCase):
                     json={"settings": {"session_cookie": "secret"}},
                 )
                 self.assertEqual(secret_reject.status_code, 400)
+
+    def test_paginated_queue_and_manual_subscription_failure_are_visible_in_api(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _, _, _ = self._make_app(Path(tmp))
+            with TestClient(app) as client:
+                urls = [f"https://example.invalid/{i}.png" for i in range(3)]
+                created = client.post("/api/jobs", json={"urls": urls})
+                self.assertEqual(created.status_code, 201)
+                page = client.get("/api/jobs?status=pending&offset=1&limit=1").json()
+                self.assertEqual([job["input_url"] for job in page["jobs"]], [urls[1]])
+                self.assertEqual(page["summary"]["pending"], 3)
+                self.assertEqual(client.get("/api/jobs?offset=-1").status_code, 422)
+
+                created = client.post("/api/subscriptions", json={
+                    "provider": "instagram", "target_kind": "account", "target": "demo",
+                })
+                sub_id = created.json()["subscription"]["id"]
+                failed = client.post(f"/api/subscriptions/{sub_id}/run")
+                self.assertEqual(failed.status_code, 400)
+                self.assertEqual(failed.json()["detail"]["code"], "instagram_session_missing")
+                self.assertEqual(client.get("/api/subscriptions").json()["subscriptions"][0]["last_status"], "failed")
 
     def test_api_jobs_atomic_url_validation_and_disabled_provider_guard(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -330,6 +353,7 @@ class ServerServiceTests(unittest.TestCase):
 
             async def exercise_alternation() -> None:
                 intake_jobs.enqueue_job(db_path, "https://example.invalid/one.png")
+                intake_jobs.enqueue_job(db_path, "https://example.invalid/two.png")
 
                 async def _fake_process_job(_job: dict) -> None:
                     events.append("job")

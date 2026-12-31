@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from mediagent.core import db, intake_jobs
+from tests.fs_helpers import link_file
 
 HAS_SERVER_TEST_DEPS = bool(
     importlib.util.find_spec("fastapi") and importlib.util.find_spec("httpx")
@@ -186,10 +187,11 @@ class AssetMediaApiTests(unittest.TestCase):
                 platform="jmcomic",
             )
 
-            outside = root / "secret.png"
+            outside = root / "private" / "secret.png"
+            outside.parent.mkdir()
             outside.write_bytes(PNG_1X1)
-            symlink_path = comic_dir / "escape.png"
-            symlink_path.symlink_to(outside)
+            symlink_path = comic_dir / "escape" / outside.name
+            link_file(symlink_path, outside)
             _seed_custom_asset(
                 db_path,
                 asset_id="asset_escape_1",
@@ -488,6 +490,49 @@ class AssetMediaApiTests(unittest.TestCase):
             with patch("mediagent.server.asset_media.assets.backfill", side_effect=AssertionError("must not backfill on GET")):
                 res = asset_media.query_assets(db_path)
             self.assertEqual(res["total"], 1)
+
+    def test_page_boundaries_unicode_and_partial_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            library = root / "library"
+            path = root / "data" / "db.sqlite3"
+            app = create_app(db_path=path, data_dir=path.parent, library_dir=library, enable_worker=False)
+            with TestClient(app) as client:
+                for index, name in enumerate(("風景 1.png", "Straße.png", "A.png")):
+                    file = library / name
+                    file.write_bytes(PNG_1X1 + bytes(index))
+                    _seed_custom_asset(
+                        path, asset_id=f"asset_{index}", media_type="photo", file_path=file,
+                        library_dir=library, platform="local", mime_type="image/png", role="primary",
+                    )
+                first = client.get("/api/assets?sort=name&limit=1").json()
+                self.assertEqual(first["assets"][0]["filename"], "A.png")
+                self.assertTrue(first["has_more"])
+                last = client.get("/api/assets?sort=name&limit=2&offset=2").json()
+                self.assertEqual((last["count"], last["total"], last["has_more"]), (1, 3, False))
+                self.assertEqual(client.get("/api/assets?query=STRASSE").json()["total"], 1)
+                self.assertEqual(client.get("/api/assets?sort=largest").json()["assets"][0]["asset_id"], "asset_2")
+                empty = client.get("/api/assets?offset=9").json()
+                self.assertEqual((empty["total"], empty["assets"]), (3, []))
+                self.assertEqual(empty["facets"]["platforms"], ["local"])
+                media = last["assets"][0]["media_url"]
+                download = client.get(media + "&download=1", headers={"Range": "bytes=-3"})
+                self.assertIn("filename*=UTF-8''%E9%A2%A8%E6%99%AF%201.png", download.headers["Content-Disposition"])
+                self.assertEqual(download.content, PNG_1X1[-3:])
+                for spec in ("bytes=-0", "bytes=0-1,4-5", "bytes=+2-4", "bytes=1000-"):
+                    rejected = client.get(media, headers={"Range": spec})
+                    self.assertEqual(rejected.status_code, 416)
+                    self.assertEqual(rejected.headers["Content-Range"], f"bytes */{len(PNG_1X1)}")
+                batch = client.post("/api/assets/batch", json={
+                    "action": "tag", "asset_ids": ["asset_0", "asset_0", "missing"], "add_tags": ["夏天"],
+                }).json()
+                self.assertEqual(batch["succeeded"], ["asset_0"])
+                self.assertEqual(batch["failed"][0]["asset_id"], "missing")
+                self.assertEqual(client.get("/api/assets", params={"query": "夏天"}).json()["total"], 1)
+                self.assertEqual(client.post("/api/assets/batch", json={
+                    "action": "tag", "entry_ids": ["entry_asset_0"], "add_tags": ["錯誤"],
+                }).status_code, 422)
+
 
 
 if __name__ == "__main__":

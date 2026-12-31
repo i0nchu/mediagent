@@ -68,18 +68,14 @@ def is_same_origin_safe(request: Request) -> bool:
     if fetch_site == "cross-site":
         return False
     expected_host = (request.headers.get("host") or request.url.netloc or "").strip().lower()
-    origin = (request.headers.get("origin") or "").strip()
-    if origin:
-        parsed_origin = urlparse(origin)
-        if not parsed_origin.netloc or parsed_origin.netloc.lower() != expected_host:
-            return False
+    source = request.headers.get("origin") or request.headers.get("referer")
+    if not source:
         return True
-    referer = (request.headers.get("referer") or "").strip()
-    if referer:
-        parsed_ref = urlparse(referer)
-        if parsed_ref.netloc and parsed_ref.netloc.lower() != expected_host:
-            return False
-    return True
+    try:
+        parsed = urlparse(source)
+        return parsed.scheme == request.url.scheme and parsed.netloc.lower() == expected_host
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True)

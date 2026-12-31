@@ -8,16 +8,19 @@ from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from mediagent import __version__
 from mediagent.core import assets, db, intake_jobs, providers, subscriptions
 from mediagent.core.intake_policy import DownloadPolicy
 from mediagent.core.tooling import ToolContext
 from mediagent.server import asset_media, auth
 from mediagent.server.worker import BackgroundWorker
+from mediagent.tools.add_tools import validate_add_url
 from mediagent.tools.defaults import create_default_registry
 
 _logger = logging.getLogger("mediagent.server")
@@ -28,7 +31,7 @@ class AuthSessionPayload(BaseModel):
 
 
 class SubmitJobsPayload(BaseModel):
-    urls: list[str] = Field(..., min_length=1)
+    urls: list[str] = Field(..., min_length=1, max_length=100)
     max_attempts: int = Field(default=3, ge=1, le=10)
 
 
@@ -97,17 +100,6 @@ def _setup_status(db_path: Path, library_dir: Path, data_dir: Path) -> dict[str,
     }
 
 
-def _mark_setup_completed(db_path: Path) -> None:
-    with db.connect(db_path) as connection:
-        connection.execute(
-            """
-            INSERT INTO schema_meta (key, value)
-            VALUES ('phase3_setup_completed', '1')
-            ON CONFLICT(key) DO UPDATE SET value = '1'
-            """
-        )
-
-
 def create_app(
     *,
     db_path: Path,
@@ -156,12 +148,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        try:
-            with db.connect(db_path) as connection:
-                if assets.needs_backfill(connection):
-                    assets.backfill(connection)
-        except Exception:
-            _logger.exception("Asset backfill on startup failed")
+        with db.connect(db_path) as connection:
+            if assets.needs_backfill(connection):
+                assets.backfill(connection)
         try:
             asset_media.cleanup_thumbnail_cache(db_path, library_dir, data_dir, grace_seconds=60.0)
         except Exception:
@@ -174,7 +163,7 @@ def create_app(
             if enable_worker:
                 await worker.stop()
 
-    app = FastAPI(title="Mediagent", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="Mediagent", version=__version__, lifespan=lifespan)
     auth_config = auth.AuthConfig.from_env(active_env)
     app.state.auth_config = auth_config
     app.state.worker = worker
@@ -185,7 +174,7 @@ def create_app(
 
     @app.exception_handler(Exception)
     async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
-        _logger.exception("Unhandled server exception: %s", type(exc).__name__)
+        _logger.error("Unhandled server exception: %s", type(exc).__name__)
         return JSONResponse(
             status_code=500,
             content={"detail": {"code": "internal_error", "message": "Internal server error."}},
@@ -195,43 +184,33 @@ def create_app(
     async def security_and_auth_middleware(request: Request, call_next) -> Response:
         path = request.url.path
         method = request.method.upper()
-        if path.startswith("/api/") and not auth.is_public_path(path, method):
-            mechanism = auth_config.authenticate_request(request)
-            if mechanism is None:
-                response: Response = JSONResponse(
-                    status_code=401,
-                    content={"detail": {"code": "unauthorized", "message": "Authentication required."}},
-                )
-                for header_name, header_value in auth.SECURITY_HEADERS.items():
-                    response.headers.setdefault(header_name, header_value)
-                return response
-            if mechanism == "cookie" and not auth.is_same_origin_safe(request):
-                response = JSONResponse(
-                    status_code=403,
-                    content={"detail": {"code": "csrf_rejected", "message": "Cross-origin request rejected."}},
-                )
-                for header_name, header_value in auth.SECURITY_HEADERS.items():
-                    response.headers.setdefault(header_name, header_value)
-                return response
-        elif path == "/api/auth/session" and method == "POST" and not auth.is_same_origin_safe(request):
+        mechanism = auth_config.authenticate_request(request)
+        if path.startswith("/api/") and not auth.is_public_path(path, method) and not mechanism:
+            response: Response = JSONResponse(
+                status_code=401,
+                content={"detail": {"code": "unauthorized", "message": "Authentication required."}},
+            )
+        elif mechanism not in {"header", "bearer"} and not auth.is_same_origin_safe(request):
             response = JSONResponse(
                 status_code=403,
                 content={"detail": {"code": "csrf_rejected", "message": "Cross-origin request rejected."}},
             )
-            for header_name, header_value in auth.SECURITY_HEADERS.items():
-                response.headers.setdefault(header_name, header_value)
-            return response
-
-        response = await call_next(request)
+        else:
+            response = await call_next(request)
+        if path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "private, no-store")
         for header_name, header_value in auth.SECURITY_HEADERS.items():
             response.headers.setdefault(header_name, header_value)
         return response
 
     @app.get("/", response_class=HTMLResponse)
     async def index_page() -> HTMLResponse:
-        from mediagent.server.webui import render_webui_html
+        from mediagent.server.webui import SCRIPT_HASH, render_webui_html
 
-        return HTMLResponse(content=render_webui_html())
+        csp = auth.SECURITY_HEADERS["Content-Security-Policy"].replace(
+            "script-src 'self' 'unsafe-inline'", f"script-src 'sha256-{SCRIPT_HASH}'"
+        )
+        return HTMLResponse(content=render_webui_html(), headers={"Content-Security-Policy": csp})
 
     @app.post("/api/auth/session")
     async def api_create_session(payload: AuthSessionPayload, request: Request, response: Response) -> dict[str, Any]:
@@ -289,6 +268,13 @@ def create_app(
             "setup": setup,
         }
 
+    def _public_provider(item: dict[str, Any]) -> dict[str, Any]:
+        # Report configuration presence without exposing environment values.
+        for field in item["config_fields"]:
+            field.pop("value", None)
+        item["subscription_targets"] = sorted(subscriptions.TARGET_KINDS.get(item["provider_id"], ()))
+        return item
+
     # --- Setup Wizard ---
     @app.get("/api/setup")
     async def api_get_setup() -> dict[str, Any]:
@@ -297,19 +283,13 @@ def create_app(
     @app.post("/api/setup")
     async def api_complete_setup(payload: SetupWizardPayload) -> dict[str, Any]:
         registry = providers.default_provider_registry()
-        if payload.enabled_providers is not None:
-            enabled_set = {item.strip().lower() for item in payload.enabled_providers}
-            for provider_id in registry.provider_ids():
-                registry.set_enabled(db_path, provider_id, provider_id in enabled_set, env=active_env)
-        for provider_id, settings in payload.provider_settings.items():
-            try:
-                registry.update_settings(db_path, provider_id, settings, env=active_env)
-            except providers.ProviderRegistryError as exc:
-                raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from None
-        _mark_setup_completed(db_path)
+        try:
+            registry.apply_setup(db_path, payload.enabled_providers, payload.provider_settings)
+        except providers.ProviderRegistryError as exc:
+            raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from None
         return {
             "setup": _setup_status(db_path, library_dir, data_dir),
-            "providers": registry.list_providers(db_path=db_path, env=active_env),
+            "providers": [_public_provider(p) for p in registry.list_providers(db_path=db_path, env=active_env)],
         }
 
     # --- Intake Jobs ---
@@ -317,54 +297,50 @@ def create_app(
     async def api_list_jobs(
         status: str | None = Query(default=None),
         limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
-        items = intake_jobs.list_jobs(db_path, status=status, limit=limit)
+        items = intake_jobs.list_jobs(db_path, status=status, limit=limit, offset=offset)
         return {"jobs": items, "summary": intake_jobs.summary(db_path)}
 
     @app.post("/api/jobs", status_code=201)
     async def api_submit_jobs(payload: SubmitJobsPayload) -> dict[str, Any]:
         registry = providers.default_provider_registry()
+        enabled = {p["provider_id"] for p in registry.list_providers(db_path=db_path, env=active_env) if p["enabled"]}
         validated_urls: list[str] = []
-        for raw_url in payload.urls:
+        for index, raw_url in enumerate(payload.urls, start=1):
             cleaned = raw_url.strip()
-            if not cleaned:
-                raise HTTPException(
-                    status_code=400,
-                    detail={"code": "empty_input", "message": "URL must not be empty."},
-                )
-            if not intake_jobs.is_safe_http_url(cleaned):
+            try:
+                if not intake_jobs.is_safe_http_url(cleaned):
+                    raise ValueError
+                validate_add_url(cleaned)
+            except ValueError:
                 raise HTTPException(
                     status_code=400,
                     detail={
-                        "code": "invalid_url",
-                        "message": "Only http:// or https:// URLs without embedded credentials are accepted.",
+                        "code": "invalid_url" if cleaned else "empty_input",
+                        "index": index,
+                        "message": "Provide a public HTTPS URL without credentials or a fragment.",
                     },
-                )
+                ) from None
             provider_id = providers.detect_provider_for_url(cleaned)
-            if provider_id and not registry.is_enabled(provider_id, db_path=db_path):
+            if provider_id and provider_id not in enabled:
                 raise HTTPException(
                     status_code=409,
                     detail={
                         "code": "provider_disabled",
+                        "index": index,
                         "message": f"Provider '{provider_id}' is disabled.",
                         "provider_id": provider_id,
                     },
                 )
             validated_urls.append(cleaned)
 
-        created: list[dict[str, Any]] = []
-        for cleaned in validated_urls:
-            try:
-                created.append(
-                    intake_jobs.enqueue_job(
-                        db_path,
-                        cleaned,
-                        max_attempts=payload.max_attempts,
-                        require_http_url=True,
-                    )
-                )
-            except intake_jobs.IntakeJobError as exc:
-                raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from None
+        try:
+            created = intake_jobs.enqueue_jobs(
+                db_path, validated_urls, max_attempts=payload.max_attempts, require_http_url=True,
+            )
+        except intake_jobs.IntakeJobError as exc:
+            raise HTTPException(status_code=400, detail={"code": exc.code, "message": str(exc)}) from None
         return {"jobs": created, "count": len(created)}
 
     @app.get("/api/jobs/{job_id}")
@@ -442,15 +418,10 @@ def create_app(
 
     @app.post("/api/subscriptions/{subscription_id}/run")
     async def api_run_subscription(subscription_id: str) -> dict[str, Any]:
-        registry = create_default_registry()
-        result = await registry.run(
-            "subscription.run",
-            {"subscription_id": subscription_id},
-            _tool_context(f"api-sub-{subscription_id[:8]}"),
-        )
+        result = await worker.run_subscription(subscription_id)
         if not result.is_success:
             err = result.error
-            status_code = 404 if (err and err.code == "subscription_not_found") else 400
+            status_code = {"subscription_not_found": 404, "subscription_running": 409, "worker_busy": 409}.get(err.code if err else "", 400)
             raise HTTPException(status_code=status_code, detail=err.to_dict() if err else {"code": "run_failed"})
         return result.data
 
@@ -459,13 +430,13 @@ def create_app(
     async def api_list_providers() -> dict[str, Any]:
         registry = providers.default_provider_registry()
         items = registry.list_providers(db_path=db_path, env=active_env)
-        return {"providers": items, "count": len(items)}
+        return {"providers": [_public_provider(p) for p in items], "count": len(items)}
 
     @app.get("/api/providers/{provider_id}")
     async def api_get_provider(provider_id: str) -> dict[str, Any]:
         registry = providers.default_provider_registry()
         try:
-            return {"provider": registry.get_provider_status(provider_id, db_path=db_path, env=active_env)}
+            return {"provider": _public_provider(registry.get_provider_status(provider_id, db_path=db_path, env=active_env))}
         except providers.ProviderRegistryError as exc:
             raise HTTPException(status_code=404, detail={"code": exc.code, "message": str(exc)}) from None
 
@@ -488,12 +459,13 @@ def create_app(
         except providers.ProviderRegistryError as exc:
             status_code = 404 if exc.code == "unknown_provider" else 400
             raise HTTPException(status_code=status_code, detail={"code": exc.code, "message": str(exc)}) from None
-        return {"provider": updated}
+        return {"provider": _public_provider(updated)}
 
     # --- Assets, Safe Previews, Filtering & Tombstone-Backed Governance ---
     @app.get("/api/assets")
-    async def api_list_assets(
+    def api_list_assets(
         query: str | None = Query(default=None),
+        asset_id: str | None = Query(default=None),
         media_type: str | None = Query(default=None),
         platform: str | None = Query(default=None),
         tag: str | None = Query(default=None),
@@ -507,6 +479,7 @@ def create_app(
         return asset_media.query_assets(
             db_path,
             query=query,
+            asset_id=asset_id,
             media_type=media_type,
             platform=platform,
             tag=tag,
@@ -517,7 +490,7 @@ def create_app(
         )
 
     @app.get("/api/assets/{asset_id}/thumbnail")
-    async def api_asset_thumbnail(
+    def api_asset_thumbnail(
         asset_id: str,
         entry_id: str | None = Query(default=None),
     ) -> FileResponse:
@@ -533,11 +506,11 @@ def create_app(
         return FileResponse(
             path=thumb_path,
             media_type=mime_type,
-            headers={"Cache-Control": "private, max-age=3600"},
+            headers={"Cache-Control": "private, no-cache"},
         )
 
     @app.get("/api/assets/{asset_id}/media")
-    async def api_asset_media(
+    def api_asset_media(
         asset_id: str,
         request: Request,
         entry_id: str | None = Query(default=None),
@@ -553,14 +526,16 @@ def create_app(
             raise HTTPException(
                 status_code=exc.status_code,
                 detail={"code": exc.code, "message": str(exc)},
+                headers={"Content-Range": f"bytes */{total}"} if exc.status_code == 416 else None,
             ) from None
 
-        safe_name = str(info["filename"]).replace('"', "").replace("\r", "").replace("\n", "")
-        disposition = "attachment" if download else "inline"
+        safe_name = quote(str(info["filename"]), safe="")
+        inline = info["mime_type"] in asset_media.INLINE_TYPES
+        disposition = "attachment" if download or not inline else "inline"
         base_headers = {
             "Accept-Ranges": "bytes",
-            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
-            "Cache-Control": "private, max-age=300",
+            "Content-Disposition": f"{disposition}; filename*=UTF-8''{safe_name}",
+            "Cache-Control": "private, no-store",
         }
         if byte_range is None:
             return StreamingResponse(
@@ -613,6 +588,8 @@ def create_app(
 
     @app.post("/api/assets/batch")
     async def api_batch_assets(payload: BatchAssetsPayload) -> dict[str, Any]:
+        if payload.action == "tag" and (payload.entry_ids or not (payload.add_tags or payload.remove_tags)):
+            raise HTTPException(422, detail={"code": "invalid_tag_batch", "message": "Supply asset IDs and tag changes."})
         if not payload.asset_ids and not payload.entry_ids:
             raise HTTPException(
                 status_code=422,
@@ -622,7 +599,7 @@ def create_app(
         succeeded: list[str] = []
         failed: list[dict[str, Any]] = []
         if payload.action in {"remove", "restore"} and payload.entry_ids:
-            for entry_id in payload.entry_ids:
+            for entry_id in dict.fromkeys(payload.entry_ids):
                 if payload.action == "remove":
                     tool_input: dict[str, Any] = {"entry_id": entry_id}
                     if payload.reason:
@@ -643,7 +620,7 @@ def create_app(
                 else:
                     err = res.error
                     failed.append({"entry_id": entry_id, "code": err.code if err else "batch_failed"})
-        for asset_id in payload.asset_ids:
+        for asset_id in dict.fromkeys(payload.asset_ids):
             if payload.action == "tag":
                 res = await registry.run(
                     "library.asset.tags.update",

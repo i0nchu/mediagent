@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Mediagent · 媒體庫</title>
+  <link rel="icon" href="data:,">
+  <style>/* styles */</style>
+</head>
+<body>
+  <a class="skip" href="#main">跳到主要內容</a>
+  <aside>
+    <a class="brand" href="#library" aria-label="Mediagent 媒體庫">
+      <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+        <rect width="36" height="36" rx="10" fill="#3658ed"/>
+        <path d="M8 25V11l10 10 10-10v14" fill="none" stroke="white" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+        <circle cx="18" cy="10" r="2.5" fill="#abf7d6"/>
+      </svg>
+      Mediagent <span>V2</span>
+    </a>
+    <nav aria-label="工作區">
+      <a href="#library" data-icon="grid">媒體庫</a>
+      <a href="#queue" data-icon="download">下載佇列 <b id="pending" hidden></b></a>
+      <a href="#subscriptions" data-icon="rss">追蹤訂閱</a>
+      <a href="#trash" data-icon="trash">已移除</a>
+      <a href="#providers" data-icon="plug">來源模組</a>
+    </nav>
+    <footer>
+      <button data-open="setup" data-icon="settings">快速設定</button>
+      <button id="logout" data-icon="logout" hidden>登出</button>
+      <div class="service"><i id="dot"></i><span id="status" role="status">連線中</span></div>
+    </footer>
+  </aside>
+  <div class="workspace">
+    <header>
+      <button class="mobile icon" data-icon="settings" data-open="setup" aria-label="快速設定"></button>
+      <form role="search" id="search">
+        <span data-icon="search"></span>
+        <input type="search" id="query" aria-label="搜尋媒體庫" placeholder="搜尋檔名、標籤或作者" autocomplete="off">
+        <kbd>/</kbd>
+      </form>
+      <button class="primary" data-icon="plus" data-open="add">新增下載</button>
+    </header>
+    <main id="main" tabindex="-1">
+      <div class="heading">
+        <h1 id="title">媒體庫</h1>
+        <span id="total"></span>
+        <div id="tools" class="actions"></div>
+      </div>
+      <div id="notice" role="alert" hidden></div>
+      <section id="library" aria-label="媒體檔案">
+        <div class="filters">
+          <div class="tabs" id="asset-type-seg" aria-label="媒體類型"></div>
+          <div class="actions">
+            <select id="asset-platform-filter" aria-label="篩選來源"><option value="">全部來源</option></select>
+            <select id="sort" aria-label="排序">
+              <option value="newest">最新加入</option><option value="oldest">最早加入</option>
+              <option value="largest">檔案大小</option><option value="name">依檔名</option>
+            </select>
+            <div id="layout" class="segment">
+              <button class="icon" data-layout="grid" data-icon="grid" aria-label="網格"></button>
+              <button class="icon" data-layout="list" data-icon="list" aria-label="清單"></button>
+            </div>
+          </div>
+        </div>
+        <div id="filter-note" hidden></div>
+        <form id="batch" hidden>
+          <span id="selected"></span>
+          <button type="button" id="choose-all">全選本頁</button>
+          <label id="batch-tags"><input placeholder="輸入標籤" aria-label="批次標籤" maxlength="80"><button data-icon="tag">加標籤</button></label>
+          <button type="button" id="batch-change"></button>
+          <button type="button" id="clear">取消</button>
+        </form>
+        <div id="assets"></div>
+        <div id="pages" class="actions"></div>
+      </section>
+      <section id="other" hidden>
+        <div id="job-filters" class="tabs"></div>
+        <div id="rows"></div>
+      </section>
+      <div id="loading" role="status" hidden>讀取中…</div>
+    </main>
+  </div>
+  <dialog id="add" aria-labelledby="add-title">
+    <form id="add-form">
+      <h2 id="add-title">新增下載</h2>
+      <label>媒體或貼文網址
+        <textarea name="urls" autofocus required rows="5" placeholder="每行一個網址"></textarea>
+      </label>
+      <small>建議使用公開的 HTTPS 網址，單次最多 100 筆。重複網址只會加入一次。</small>
+      <div class="actions"><button type="button" data-close>取消</button><button class="primary" data-icon="download">加入佇列</button></div>
+    </form>
+  </dialog>
+  <dialog id="subscribe" aria-labelledby="subscribe-title">
+    <form id="subscribe-form">
+      <h2 id="subscribe-title">新增訂閱</h2>
+      <label>追蹤內容<select name="source" id="source" required></select></label>
+      <label id="target-label"><span></span><input name="target" autocomplete="off"></label>
+      <label>同步間隔<select name="interval">
+        <option value="1800">每 30 分鐘</option><option value="3600" selected>每小時</option>
+        <option value="21600">每 6 小時</option><option value="86400">每天</option>
+      </select></label>
+      <div class="actions"><button type="button" data-close>取消</button><button class="primary">建立訂閱</button></div>
+    </form>
+  </dialog>
+  <dialog id="setup" aria-labelledby="setup-title">
+    <form id="setup-form">
+      <h2 id="setup-title">快速設定</h2>
+      <h3>儲存空間</h3><div id="storage"></div>
+      <h3>啟用來源</h3><div id="choices"></div>
+      <small>帳號憑證請在伺服器的環境設定或工作階段檔案中管理。</small>
+      <div class="actions"><button type="button" id="mobile-logout" hidden>登出</button><button type="button" data-close>取消</button><button class="primary">儲存設定</button></div>
+    </form>
+  </dialog>
+  <dialog id="login" aria-labelledby="login-title">
+    <form id="login-form">
+      <h2 id="login-title">登入 Mediagent</h2>
+      <input type="text" autocomplete="username" value="Mediagent" hidden>
+      <label>伺服器存取權杖<input name="token" type="password" autocomplete="current-password" required autofocus></label>
+      <button class="primary">登入</button>
+    </form>
+  </dialog>
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2><p></p>
+      <div class="actions"><button value="cancel" autofocus>取消</button><button class="danger" value="ok"></button></div>
+    </form>
+  </dialog>
+  <dialog id="asset-lightbox" aria-labelledby="file-title">
+    <div class="preview">
+      <div id="player"></div>
+      <button id="prev" class="icon" data-icon="left" aria-label="上一筆"></button>
+      <button id="next" class="icon" data-icon="right" aria-label="下一筆"></button>
+    </div>
+    <div class="details">
+      <button class="icon" data-close data-icon="close" aria-label="關閉" autofocus></button>
+      <small id="position"></small><h2 id="file-title"></h2>
+      <div id="metadata"></div>
+      <h3>標籤</h3><div id="tags"></div>
+      <form id="tag-form"><input aria-label="新增標籤" maxlength="80" required placeholder="新增標籤"><button>加入</button></form>
+      <div id="file-actions" class="actions"></div>
+    </div>
+  </dialog>
+  <template id="empty-art">
+    <svg width="186" height="126" viewBox="0 0 186 126" fill="none" aria-hidden="true">
+      <ellipse cx="93" cy="113" rx="73" ry="6" fill="#e7ebf4"/>
+      <g transform="rotate(-13 74 63)">
+        <rect x="27" y="25" width="93" height="72" rx="9" fill="#95afff" stroke="#6383f6" stroke-width="1.5"/>
+        <rect x="36" y="34" width="75" height="53" rx="5" fill="#4566db"/>
+        <path d="M60 46v28l22-14z" fill="white"/>
+      </g>
+      <g transform="rotate(9 113 63)">
+        <rect x="67" y="15" width="91" height="89" rx="9" fill="white" stroke="#b8c8e7" stroke-width="1.5"/>
+        <rect x="75" y="23" width="75" height="64" rx="5" fill="#e3efff"/>
+        <circle cx="128" cy="40" r="9" fill="#ffb464"/>
+        <path d="M75 68l22-21 41 40H80a5 5 0 0 1-5-5z" fill="#5b7af4"/>
+        <path d="M90 87l32-28 9 5 19-12v30a5 5 0 0 1-5 5z" fill="#38bba1"/>
+        <path d="M78 94h28" stroke="#d5deef" stroke-width="3" stroke-linecap="round"/>
+      </g>
+      <path d="M23 4l3 9 9 3-9 3-3 9-3-9-9-3 9-3zM168 72l2 7 7 2-7 2-2 7-2-7-7-2 7-2z" fill="#708cfa"/>
+    </svg>
+  </template>
+  <div id="toast" role="status" hidden></div>
+  <script>/* scripts */</script>
+</body>
+</html>
