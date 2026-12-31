@@ -1544,7 +1544,7 @@ class DirectMediaResolver(Resolver):
         if content_type in ALLOWED_MEDIA_MIME_TYPES:
             mime_type = content_type
             media_type = ALLOWED_MEDIA_MIME_TYPES[mime_type]
-        elif path_suffix == ".mov" and size_bytes is not None:
+        elif mov_fallback_allowed(path_suffix, content_type) and size_bytes is not None:
             mime_type = "video/quicktime"
             media_type = "video"
             warnings.append("Accepted .mov by extension fallback because Content-Type was unavailable or generic.")
@@ -1641,8 +1641,8 @@ def normalize_parsed_url(parsed: ParseResult) -> str:
             hostname = hostname.encode("idna").decode("ascii")
         except UnicodeError:
             pass
-    netloc = hostname
-    if parsed.port:
+    netloc = f"[{hostname}]" if ":" in hostname else hostname
+    if parsed.port is not None:
         netloc = f"{netloc}:{parsed.port}"
     return urlunparse((scheme, netloc, parsed.path or "", parsed.params, parsed.query, ""))
 
@@ -1656,25 +1656,31 @@ def parse_url(raw_url: str) -> ParseResult:
     return parsed
 
 
-def validate_url_safety(
-    raw_url: str,
-    *,
-    host_resolver: Callable[[str], list[str]] | None = None,
-) -> SafeURL:
+def validate_url_shape(raw_url: str, *, allow_http: bool = False) -> SafeURL:
+    """Reject malformed or credential-bearing inputs without doing DNS during previews."""
     raw_parsed = parse_url(raw_url)
-    if raw_parsed.username or raw_parsed.password:
+    if raw_parsed.username is not None or raw_parsed.password is not None:
         raise URLSafetyError("userinfo_not_allowed", "URL userinfo is not allowed.")
     normalized = normalize_parsed_url(raw_parsed)
     parsed = parse_url(normalized)
-    if parsed.scheme != "https":
+    if parsed.scheme != "https" and not (allow_http and parsed.scheme == "http"):
         raise URLSafetyError("unsupported_scheme", "Only https URLs are accepted.", details={"scheme": parsed.scheme})
-    if parsed.username or parsed.password:
-        raise URLSafetyError("userinfo_not_allowed", "URL userinfo is not allowed.")
     host = (parsed.hostname or "").lower()
     if not host:
         raise URLSafetyError("missing_host", "URL host is required.")
     if host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost"):
         raise URLSafetyError("localhost", "Localhost URLs are not allowed.", details={"host": host})
+    return SafeURL(original_url=raw_url, normalized_url=normalized, host=host)
+
+
+def validate_url_safety(
+    raw_url: str,
+    *,
+    host_resolver: Callable[[str], list[str]] | None = None,
+    allow_http: bool = False,
+) -> SafeURL:
+    safe = validate_url_shape(raw_url, allow_http=allow_http)
+    host = safe.host
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
@@ -1689,7 +1695,7 @@ def validate_url_safety(
     else:
         if unsafe_ip(ip):
             raise URLSafetyError("unsafe_host_ip", "URL host is a private or unsafe IP.", details={"host": host})
-    return SafeURL(original_url=raw_url, normalized_url=normalized, host=host)
+    return safe
 
 
 def unsafe_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -1776,8 +1782,25 @@ def fetch_limited_follow_redirects(
     max_bytes: int,
     headers: dict[str, str] | None = None,
     url_validator: Callable[[str], Any] | None = None,
+    allow_http: bool = False,
 ) -> tuple[HttpResponse, str]:
-    return fetch_follow_redirects(url, request=request, method="GET", max_bytes=max_bytes, headers=headers, url_validator=url_validator)
+    return fetch_follow_redirects(
+        url, request=request, method="GET", max_bytes=max_bytes, headers=headers,
+        url_validator=url_validator, allow_http=allow_http,
+    )
+
+
+def _redirect_headers(
+    current: str, target: str, headers: dict[str, str] | None,
+) -> dict[str, str] | None:
+    """Avoid forwarding private provider headers when a redirect changes origin."""
+    source, destination = parse_url(current), parse_url(target)
+    if not headers or (source.scheme, source.netloc) == (destination.scheme, destination.netloc):
+        return headers
+    return {
+        key: value for key, value in headers.items()
+        if key.lower() in {"accept", "accept-language", "range", "user-agent"}
+    }
 
 
 def fetch_follow_redirects(
@@ -1788,13 +1811,15 @@ def fetch_follow_redirects(
     max_bytes: int,
     headers: dict[str, str] | None = None,
     url_validator: Callable[[str], Any] | None = None,
+    allow_http: bool = False,
 ) -> tuple[HttpResponse, str]:
     current_url = url
     client = request.http_client or UrllibHttpClient()
     for redirect_count in range(request.policy.max_redirects + 1):
         if url_validator is not None:
             url_validator(current_url)
-        safe = validate_url_safety(current_url, host_resolver=request.host_resolver)
+        safe = validate_url_safety(current_url, host_resolver=request.host_resolver, allow_http=allow_http)
+        allow_http = allow_http and safe.normalized_url.startswith("http://")
         response = request_url(
             client,
             safe.normalized_url,
@@ -1810,8 +1835,11 @@ def fetch_follow_redirects(
             if not location:
                 raise URLSafetyError("missing_redirect_location", "Redirect response did not include Location.")
             current_url = urljoin(safe.normalized_url, location)
+            headers = _redirect_headers(safe.normalized_url, current_url, headers)
             continue
         final_url = response.url or safe.normalized_url
+        if final_url != safe.normalized_url:
+            validate_url_safety(final_url, host_resolver=request.host_resolver, allow_http=allow_http)
         if url_validator is not None:
             url_validator(final_url)
         return response, final_url
@@ -1853,8 +1881,11 @@ def stream_download_follow_redirects(
             if not location:
                 raise URLSafetyError("missing_redirect_location", "Redirect response did not include Location.")
             current_url = urljoin(safe.normalized_url, location)
+            headers = _redirect_headers(safe.normalized_url, current_url, headers)
             continue
         final_url = result.url or safe.normalized_url
+        if final_url != safe.normalized_url:
+            validate_url_safety(final_url, host_resolver=request.host_resolver)
         if url_validator is not None:
             url_validator(final_url)
         return result, final_url
@@ -2395,6 +2426,11 @@ def clean_mime(value: str | None) -> str | None:
     if not value:
         return None
     return value.split(";", 1)[0].strip().lower() or None
+
+
+def mov_fallback_allowed(suffix: str, content_type: str | None) -> bool:
+    """Some servers identify QuickTime movies only as binary files."""
+    return suffix == ".mov" and content_type in {None, "application/octet-stream", "binary/octet-stream"}
 
 
 def origin_source_from_host(host: str) -> str:

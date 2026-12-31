@@ -12,6 +12,7 @@ from mediagent.core.links import (
     GenericHTMLMediaResolver,
     ResolveRequest,
     default_link_resolver_registry,
+    fetch_limited_follow_redirects,
     validate_url_safety,
 )
 
@@ -20,6 +21,7 @@ class FakeHTTP:
     def __init__(self, responses):
         self.responses = responses
         self.calls = []
+        self.get_headers = []
 
     def head(self, url, **kwargs):
         self.calls.append(("HEAD", url))
@@ -27,10 +29,27 @@ class FakeHTTP:
 
     def get_limited(self, url, **kwargs):
         self.calls.append(("GET", url))
+        self.get_headers.append(kwargs.get("headers"))
         return self.responses[url]
 
 
 class LinkHTTPPolicyTests(unittest.TestCase):
+    def test_headers_follow_same_origin_only_and_are_never_restored(self):
+        start = "https://1.1.1.1/a"
+        fake = FakeHTTP({
+            start: HttpResponse(302, {"Location": "/b"}, b""),
+            "https://1.1.1.1/b": HttpResponse(302, {"Location": "https://8.8.8.8/c"}, b""),
+            "https://8.8.8.8/c": HttpResponse(302, {"Location": "https://1.1.1.1/d"}, b""),
+            "https://1.1.1.1/d": HttpResponse(200, {}, b"done"),
+        })
+        safe_headers = {"Accept": "image/jpeg"}
+        headers = {**safe_headers, "Cookie": "session=a", "authorization": "Bearer b", "X-Api-Key": "c"}
+        response, _ = fetch_limited_follow_redirects(
+            start, request=ResolveRequest(http_client=fake), headers=headers, max_bytes=128,
+        )
+        self.assertEqual(response.content, b"done")
+        self.assertEqual(fake.get_headers, [headers, headers, safe_headers, safe_headers])
+
     def test_status_policy_is_explicit_for_head_and_html_get(self):
         url = "https://example.com/missing"
         for status in (400, 401, 403, 404, 408, 410, 429, 500, 502, 503):

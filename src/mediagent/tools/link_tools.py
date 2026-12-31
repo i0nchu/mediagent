@@ -16,7 +16,10 @@ from urllib.parse import urlparse
 from mediagent.core import assets, db, library_content
 from mediagent.core.comics import IGNORED_COMIC_SPACER_HEALTH
 from mediagent.core.filesystem import PathSafetyError, ensure_inside, normalize_path, resolve_placeholders
-from mediagent.core.http import StreamSizeLimitExceeded, UrllibHttpClient
+from mediagent.core.http import (
+    DownloadIntegrityError, StreamSizeLimitExceeded, UrllibHttpClient,
+    expected_download_size, validate_download_size,
+)
 from mediagent.core.intake_policy import DownloadPolicy
 from mediagent.core.links import (
     ALLOWED_MEDIA_MIME_TYPES,
@@ -28,10 +31,12 @@ from mediagent.core.links import (
     fetch_limited_follow_redirects,
     header_value,
     int_header,
+    mov_fallback_allowed,
     normalize_url,
     resolution_to_media_item,
     sanitize_link_resolution_for_output,
     stream_download_follow_redirects,
+    validate_url_shape,
 )
 from mediagent.core.operational_logging import ProgressLogger
 from mediagent.core.storage import default_library_root, plan_storage_path, platform_library_env_name
@@ -165,7 +170,10 @@ async def queue_upsert(context: ToolContext, input_data: dict[str, Any]) -> Tool
     db_path = _required_db_path(context, input_data)
     if isinstance(db_path, ToolResult):
         return db_path
-    urls = _input_urls(input_data)
+    try:
+        urls = _input_urls(input_data)
+    except URLSafetyError as exc:
+        return ToolResult.failure("unsafe_url", str(exc), details={"reason": exc.reason}, category=ErrorCategory.VALIDATION)
     if not urls:
         return ToolResult.failure(
             "missing_url",
@@ -290,6 +298,8 @@ async def media_sync(context: ToolContext, input_data: dict[str, Any]) -> ToolRe
         return db_path
     try:
         links = _sync_input_links(db_path, input_data, context=context)
+    except URLSafetyError as exc:
+        return ToolResult.failure("unsafe_url", str(exc), details={"reason": exc.reason}, category=ErrorCategory.VALIDATION)
     except ValueError as exc:
         return ToolResult.failure("missing_link_input", str(exc), category=ErrorCategory.VALIDATION)
     links = _limited_items(links, input_data.get("limit"))
@@ -363,7 +373,7 @@ async def media_sync(context: ToolContext, input_data: dict[str, Any]) -> ToolRe
     resolutions.extend(comic_route["links"])
     warnings.extend(comic_route["warnings"])
 
-    policy = _link_safety_policy(input_data)
+    policy = _link_safety_policy(input_data, context.env)
     request = ResolveRequest(
         http_client=context.http_client,
         policy=policy,
@@ -775,6 +785,8 @@ def _input_urls(input_data: dict[str, Any]) -> list[str]:
     if input_data.get("url"):
         urls.append(str(input_data["url"]))
     urls.extend(str(url) for url in input_data.get("urls") or [] if url)
+    for url in urls:
+        validate_url_shape(url, allow_http=True)
     return urls
 
 
@@ -844,6 +856,16 @@ def _delivery_owned_links(
 
 
 def _sync_input_links(db_path: Path, input_data: dict[str, Any], *, context: ToolContext) -> list[dict[str, Any]]:
+    # Resolve explicit selectors before queueing URLs or claiming unrelated jobs.
+    selected = []
+    link_ids = list(input_data.get("link_ids") or [])
+    if input_data.get("link_id") is not None:
+        link_ids.insert(0, input_data["link_id"])
+    for link_id in dict.fromkeys(link_ids):
+        link = db.get_link(db_path, link_id=int(link_id))
+        if link is None:
+            raise ValueError(f"Unknown link ID: {link_id}.")
+        selected.append(link)
     links: list[dict[str, Any]] = []
     for url in _input_urls(input_data):
         record = _link_record_from_url(url, input_data=input_data, context=context)
@@ -852,15 +874,8 @@ def _sync_input_links(db_path: Path, input_data: dict[str, Any], *, context: Too
         else:
             db.initialize_database(db_path)
             links.append(db.upsert_link(db_path, record))
-    link_ids = []
-    if input_data.get("link_id") is not None:
-        link_ids.append(int(input_data["link_id"]))
-    link_ids.extend(int(value) for value in input_data.get("link_ids") or [])
-    for link_id in link_ids:
-        link = db.get_link(db_path, link_id=link_id)
-        if link is not None:
-            links.append(link)
-    has_explicit_links = bool(links)
+    links.extend(selected)
+    has_explicit_links = any(key in input_data for key in ("url", "urls", "link_id", "link_ids"))
     if not has_explicit_links and db_path.exists():
         status = input_data.get("status") or "queued"
         if context.dry_run:
@@ -1249,6 +1264,28 @@ async def _sync_one_link_item(
     return result
 
 
+def _download_mime_type(headers: dict[str, str], final_url: str, expected: str | None) -> str | ToolResult:
+    mime_type = clean_mime(header_value(headers, "content-type"))
+    if mov_fallback_allowed(Path(urlparse(final_url).path).suffix.lower(), mime_type):
+        mime_type = "video/quicktime"
+    # Archives are allowed only for a provider's explicitly declared ZIP candidate.
+    if mime_type not in ALLOWED_MEDIA_MIME_TYPES and not (mime_type == expected == "application/zip"):
+        return ToolResult.failure(
+            "unsupported_media_type",
+            "Download Content-Type is not an allowed media MIME type.",
+            details={"mime_type": mime_type},
+            category=ErrorCategory.NETWORK,
+        )
+    if expected and not mime_type.startswith(expected):
+        return ToolResult.failure(
+            "download_validation_failed",
+            f"Content type does not start with {expected!r}.",
+            details={"mime_type": mime_type},
+            category=ErrorCategory.NETWORK,
+        )
+    return mime_type
+
+
 def _download_file_safely(
     context: ToolContext,
     input_data: dict[str, Any],
@@ -1305,6 +1342,17 @@ def _download_file_safely(
                 resume_from=resume_from,
                 progress_callback=progress_callback,
             )
+            if 200 <= stream_result.status_code < 300:
+                size = partial_path.stat().st_size
+                validate_download_size(size, stream_result.bytes_written)
+                validate_download_size(size, stream_result.total_bytes)
+                validate_download_size(size, expected_download_size(
+                    stream_result.status_code, stream_result.headers,
+                    resume_from=resume_from if stream_result.resumed else 0,
+                ))
+        except DownloadIntegrityError as exc:
+            _remove_partial(partial_path)
+            return ToolResult.failure("download_validation_failed", str(exc), category=ErrorCategory.NETWORK)
         except StreamSizeLimitExceeded as exc:
             _remove_partial(partial_path)
             return ToolResult.failure(
@@ -1350,26 +1398,10 @@ def _download_file_safely(
                 details={"status_code": stream_result.status_code},
                 category=ErrorCategory.NETWORK,
             )
-        mime_type = clean_mime(header_value(stream_result.headers, "content-type"))
-        final_url_suffix = Path(urlparse(final_url).path).suffix.lower()
-        if mime_type not in ALLOWED_MEDIA_MIME_TYPES and final_url_suffix == ".mov":
-            mime_type = "video/quicktime"
-        if mime_type not in ALLOWED_MEDIA_MIME_TYPES:
+        mime_type = _download_mime_type(stream_result.headers, final_url, expected_mime_prefix)
+        if isinstance(mime_type, ToolResult):
             _remove_partial(partial_path)
-            return ToolResult.failure(
-                "unsupported_media_type",
-                "Download Content-Type is not an allowed media MIME type.",
-                details={"mime_type": mime_type},
-                category=ErrorCategory.NETWORK,
-            )
-        if expected_mime_prefix and not mime_type.startswith(expected_mime_prefix):
-            _remove_partial(partial_path)
-            return ToolResult.failure(
-                "download_validation_failed",
-                f"Content type does not start with {expected_mime_prefix!r}.",
-                details={"mime_type": mime_type},
-                category=ErrorCategory.NETWORK,
-            )
+            return mime_type
         try:
             target_path.parent.mkdir(parents=True, exist_ok=True)
             partial_path.replace(target_path)
@@ -1442,29 +1474,15 @@ def _download_file_safely(
             details={"bytes_read": len(response.content), "max_media_bytes": media_limit},
             category=ErrorCategory.NETWORK,
         )
-    mime_type = clean_mime(header_value(response.headers, "content-type"))
-    final_url_suffix = Path(urlparse(final_url).path).suffix.lower()
-    if mime_type not in ALLOWED_MEDIA_MIME_TYPES and final_url_suffix == ".mov":
-        mime_type = "video/quicktime"
-    if mime_type not in ALLOWED_MEDIA_MIME_TYPES:
-        return ToolResult.failure(
-            "unsupported_media_type",
-            "Download Content-Type is not an allowed media MIME type.",
-            details={"mime_type": mime_type},
-            category=ErrorCategory.NETWORK,
-        )
-    if expected_mime_prefix and not mime_type.startswith(expected_mime_prefix):
-        return ToolResult.failure(
-            "download_validation_failed",
-            f"Content type does not start with {expected_mime_prefix!r}.",
-            details={"mime_type": mime_type},
-            category=ErrorCategory.NETWORK,
-        )
+    mime_type = _download_mime_type(response.headers, final_url, expected_mime_prefix)
+    if isinstance(mime_type, ToolResult):
+        return mime_type
     content = response.content
-    if content_validator is not None and (
-        (content_length is not None and content_length != len(content))
-        or not content_validator(content, mime_type)
-    ):
+    try:
+        validate_download_size(len(content), expected_download_size(response.status_code, response.headers))
+    except DownloadIntegrityError as exc:
+        return ToolResult.failure("download_validation_failed", str(exc), category=ErrorCategory.NETWORK)
+    if content_validator is not None and not content_validator(content, mime_type):
         return ToolResult.failure(
             "download_validation_failed",
             "Downloaded attachment is incomplete or has an invalid media format.",
@@ -1878,8 +1896,8 @@ async def _write_sidecar_metadata(
 
 
 def _expected_mime_prefix(file_info: dict[str, Any]) -> str | None:
-    if file_info.get("kind") == "ugoira_zip":
-        return None
+    if file_info.get("mime_type") == "application/zip" or file_info.get("kind") == "ugoira_zip":
+        return "application/zip"
     if file_info.get("kind") == "image":
         return "image/"
     media_type = file_info.get("media_type")

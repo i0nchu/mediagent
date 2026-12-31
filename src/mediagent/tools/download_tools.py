@@ -7,8 +7,15 @@ from pathlib import Path
 from typing import Any
 
 from mediagent.core.filesystem import PathSafetyError, ensure_inside, normalize_path
-from mediagent.core.http import UrllibHttpClient
+from mediagent.core.http import (
+    DownloadIntegrityError, HttpResponse, expected_download_size, validate_download_size,
+)
+from mediagent.core.intake_policy import DownloadPolicy, DownloadPolicyError
+from mediagent.core.links import (
+    LinkSafetyPolicy, ResolveRequest, URLSafetyError, fetch_limited_follow_redirects, validate_url_shape,
+)
 from mediagent.core.rate_limit import extract_rate_limit
+from mediagent.core.redaction import redact_text
 from mediagent.core.tooling import (
     ErrorCategory,
     Permission,
@@ -54,6 +61,13 @@ def definitions() -> list[ToolDefinition]:
 
 async def download_http(context: ToolContext, input_data: dict[str, Any]) -> ToolResult:
     try:
+        validate_url_shape(input_data["url"], allow_http=True)
+        policy = DownloadPolicy.from_env(context.env)
+    except URLSafetyError as exc:
+        return ToolResult.failure("unsafe_url", str(exc), details={"reason": exc.reason}, category=ErrorCategory.VALIDATION)
+    except DownloadPolicyError as exc:
+        return ToolResult.failure(exc.code, str(exc), category=ErrorCategory.VALIDATION)
+    try:
         target_path = _target_path(context, input_data)
         ensure_inside(target_path, context.allowed_write_roots())
         partial_path = target_path.with_name(target_path.name + ".partial")
@@ -73,7 +87,7 @@ async def download_http(context: ToolContext, input_data: dict[str, Any]) -> Too
     if context.dry_run:
         return ToolResult.success(
             {
-                "url": input_data["url"],
+                "url": redact_text(input_data["url"]),
                 "target_path": str(target_path),
                 "partial_path": str(partial_path),
                 "would_download": True,
@@ -82,21 +96,28 @@ async def download_http(context: ToolContext, input_data: dict[str, Any]) -> Too
 
     attempts = max(1, input_data.get("attempts", 3))
     timeout = float(input_data.get("timeout_seconds", 30.0))
-    client = context.http_client or UrllibHttpClient()
+    limit = policy.limit_for(mime_type=input_data.get("expected_mime_prefix"))
+    request = ResolveRequest(http_client=context.http_client, policy=LinkSafetyPolicy(timeout_seconds=timeout))
     last_error = ""
 
     for attempt in range(1, attempts + 1):
         try:
-            response = client.get(
-                input_data["url"],
-                headers=input_data.get("headers"),
-                timeout=timeout,
+            response, _ = fetch_limited_follow_redirects(
+                input_data["url"], request=request, headers=input_data.get("headers"),
+                max_bytes=limit + 1, allow_http=True,
             )
+        except URLSafetyError as exc:
+            return ToolResult.failure("unsafe_url", str(exc), details={"reason": exc.reason}, category=ErrorCategory.VALIDATION)
         except Exception as exc:
-            last_error = str(exc)
+            last_error = type(exc).__name__
             continue
         if 200 <= response.status_code < 300:
-            validation_error = _validate_response(response.headers, response.content, input_data)
+            if len(response.content) > limit:
+                return ToolResult.failure(
+                    "too_large", "Download exceeded the configured size limit.",
+                    details={"max_media_bytes": limit}, category=ErrorCategory.VALIDATION,
+                )
+            validation_error = _validate_response(response, input_data)
             if validation_error:
                 last_error = validation_error
                 continue
@@ -114,7 +135,7 @@ async def download_http(context: ToolContext, input_data: dict[str, Any]) -> Too
             checksum = hashlib.sha256(response.content).hexdigest()
             return ToolResult.success(
                 {
-                    "url": input_data["url"],
+                    "url": redact_text(input_data["url"]),
                     "target_path": str(target_path),
                     "partial_path": str(partial_path) if use_partial else None,
                     "finalized": True,
@@ -150,19 +171,23 @@ def _target_path(context: ToolContext, input_data: dict[str, Any]) -> Path:
     if not input_data.get("target_dir") or not input_data.get("filename"):
         raise ValueError("Provide target_path or both target_dir and filename.")
     target_dir = normalize_path(input_data["target_dir"], env=context.env, cwd=context.cwd)
-    return (target_dir / input_data["filename"]).resolve()
+    target = (target_dir / input_data["filename"]).resolve()
+    ensure_inside(target, [target_dir])
+    return target
 
 
 def _validate_response(
-    headers: dict[str, str],
-    content: bytes,
+    response: HttpResponse,
     input_data: dict[str, Any],
 ) -> str | None:
-    content_length = _header(headers, "content-length")
-    if content_length is not None and int(content_length) != len(content):
-        return "Content length does not match response body size."
+    try:
+        validate_download_size(
+            len(response.content), expected_download_size(response.status_code, response.headers),
+        )
+    except DownloadIntegrityError as exc:
+        return str(exc)
     expected_mime_prefix = input_data.get("expected_mime_prefix")
-    content_type = _header(headers, "content-type")
+    content_type = _header(response.headers, "content-type")
     if expected_mime_prefix and (not content_type or not content_type.startswith(expected_mime_prefix)):
         return f"Content type does not start with {expected_mime_prefix!r}."
     return None

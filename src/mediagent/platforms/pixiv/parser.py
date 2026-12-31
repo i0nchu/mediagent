@@ -23,13 +23,20 @@ def parse_bookmarks(
     *,
     ugoira_metadata_by_id: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("illusts"), list):
+        raise ValueError("Missing Pixiv bookmark list.")
+    next_url = payload.get("next_url")
+    next_cursor = next_max_bookmark_id(next_url) if isinstance(next_url, str) else None
+    if next_url not in (None, "") and not next_cursor:
+        raise ValueError("Missing Pixiv page cursor.")
     metadata_by_id = ugoira_metadata_by_id or {}
+    if any(not isinstance(item, dict) or not item.get("id") for item in payload["illusts"]):
+        raise ValueError("Invalid Pixiv bookmark.")
     items = [
         parse_illust(illust, ugoira_metadata=metadata_by_id.get(str(illust.get("id"))))
-        for illust in payload.get("illusts", [])
-        if isinstance(illust, dict)
+        for illust in payload["illusts"]
     ]
-    return items, next_max_bookmark_id(payload.get("next_url"))
+    return items, next_cursor
 
 
 def parse_illust(
@@ -45,6 +52,11 @@ def parse_illust(
     series = illust.get("series") if isinstance(illust.get("series"), dict) else None
     unavailable_reason = pixiv_unavailable_reason(illust)
     files = [] if unavailable_reason else _files_for_illust(illust, ugoira_metadata=ugoira_metadata)
+    if not unavailable_reason and (
+        not files or int(illust.get("page_count") or len(files)) != len(files)
+        or any(is_pixiv_placeholder_url(file["url"]) for file in files)
+    ):
+        raise ValueError("Incomplete Pixiv artwork.")
     for file_info in files:
         file_info["storage_category"] = storage_category
     media_type = "video" if pixiv_type == "ugoira" else "photo"

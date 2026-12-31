@@ -500,10 +500,20 @@ async def _bookmarks_collect(
             rate_limit=rate_limit,
         )
 
-    ugoira_metadata = {}
-    if input_data.get("include_ugoira_metadata", True):
-        ugoira_metadata = _collect_ugoira_metadata(context, access_token, payload)
-    items, next_cursor = pixiv_parser.parse_bookmarks(payload, ugoira_metadata_by_id=ugoira_metadata)
+    try:
+        ugoira_metadata = {}
+        if input_data.get("include_ugoira_metadata", True) and isinstance(payload, dict):
+            ugoira_metadata = _collect_ugoira_metadata(context, access_token, payload)
+        items, next_cursor = pixiv_parser.parse_bookmarks(payload, ugoira_metadata_by_id=ugoira_metadata)
+    except pixiv_links.PixivLinkError as exc:
+        return _pixiv_link_failure(exc.code, details=exc.public_details())
+    except (TypeError, ValueError):
+        return ToolResult.failure(
+            "pixiv_bookmarks_incomplete", "Pixiv returned an incomplete bookmark page.",
+            data={"summary": {"cursor_stored": False}}, category=ErrorCategory.NETWORK,
+        )
+    if next_cursor and next_cursor == input_data.get("max_bookmark_id"):
+        return _repeated_bookmark_cursor()
 
     db_path = input_data.get("db_path")
     if allow_side_effects and input_data.get("store_cursor", True):
@@ -832,6 +842,14 @@ def _sync_target_dir(context: ToolContext, input_data: dict[str, Any]) -> tuple[
     )
 
 
+def _repeated_bookmark_cursor() -> ToolResult:
+    return ToolResult.failure(
+        "pixiv_repeated_cursor", "Pixiv pagination repeated a cursor. The saved position was preserved.",
+        data={"summary": {"collection_stop_reason": "repeated_cursor", "cursor_stored": False}},
+        category=ErrorCategory.NETWORK,
+    )
+
+
 async def _collect_sync_pages(
     context: ToolContext,
     db_path: Path,
@@ -849,7 +867,8 @@ async def _collect_sync_pages(
     max_pages_reached = False
     known_items_seen = 0
     stop_reason = "end_of_feed"
-    seen_cursors: set[str] = set()
+    seen_cursors = {str(cursor)} if cursor else set()
+    seen_items: set[str] = set()
     page_number = 0
     while True:
         page_number += 1
@@ -857,7 +876,8 @@ async def _collect_sync_pages(
             "db_path": str(db_path),
             "restrict": input_data.get("restrict", "public"),
             "store_cursor": False,
-            "include_ugoira_metadata": input_data.get("include_ugoira_metadata", True),
+            "include_ugoira_metadata": input_data.get("include_ugoira_metadata", True)
+            and (not input_data.get("media_types") or "video" in input_data["media_types"]),
         }
         for field in ("user_id", "tag"):
             if input_data.get(field) is not None:
@@ -877,7 +897,10 @@ async def _collect_sync_pages(
         last_result = result
         pages_scanned = page_number
         page_items = result.data.get("items", [])
-        collected_items.extend(page_items)
+        for item in page_items:
+            if item["remote_id"] not in seen_items:
+                seen_items.add(item["remote_id"])
+                collected_items.append(item)
         if stop_on_known:
             page_known = _known_items_in_page(
                 db_path,
@@ -892,6 +915,9 @@ async def _collect_sync_pages(
         cursor = result.data.get("summary", {}).get("next_max_bookmark_id")
         if not cursor:
             break
+        if str(cursor) in seen_cursors:
+            return _repeated_bookmark_cursor(), [], {}
+        seen_cursors.add(str(cursor))
         if max_pages is not None and page_number == max_pages:
             if max_pages_limited:
                 max_pages_reached = True
@@ -899,11 +925,6 @@ async def _collect_sync_pages(
             if single_page_default:
                 stop_reason = "single_page_default"
             break
-        cursor_key = str(cursor)
-        if cursor_key in seen_cursors:
-            stop_reason = "repeated_cursor"
-            break
-        seen_cursors.add(cursor_key)
     assert last_result is not None
     return last_result, collected_items, {
         "pages_scanned": pages_scanned,
@@ -1569,6 +1590,8 @@ def _file_error(file_info: dict[str, Any], code: str, message: str) -> dict[str,
 
 
 def _expected_mime_prefix(file_info: dict[str, Any]) -> str | None:
+    if file_info.get("kind") == "ugoira_zip":
+        return "application/zip"
     if file_info.get("kind") == "image":
         return "image/"
     return None
@@ -1658,16 +1681,15 @@ def _collect_ugoira_metadata(
 ) -> dict[str, dict[str, Any]]:
     metadata = {}
     for illust in bookmarks_payload.get("illusts", []):
-        if not isinstance(illust, dict) or illust.get("type") != "ugoira":
+        if (not isinstance(illust, dict) or not illust.get("id")
+                or illust.get("type") != "ugoira" or pixiv_parser.pixiv_unavailable_reason(illust)):
             continue
         illust_id = str(illust.get("id"))
-        payload, _, status_code = pixiv_client.get_ugoira_metadata(
+        metadata[illust_id] = pixiv_links.require_ugoira_metadata(
             http_client=context.http_client,
             access_token=access_token,
             illust_id=illust_id,
         )
-        if status_code == 200:
-            metadata[illust_id] = payload
     return metadata
 
 

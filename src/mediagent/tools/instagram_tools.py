@@ -224,7 +224,7 @@ async def _collect_saved_pages(
     raw_posts = pages = resources = 0
     known_items_seen = 0
     seen_ids: set[str] = set()
-    seen_cursors: set[str] = set()
+    seen_cursors = {cursor} if cursor else set()
     stop_reason = "end_of_feed"
     try:
         while True:
@@ -246,7 +246,9 @@ async def _collect_saved_pages(
             for item in page_items:
                 if item["remote_id"] in seen_ids:
                     continue
-                if page_statuses.get(("instagram", item["remote_id"])) in link_tools.TERMINAL_ITEM_STATUSES:
+                status = page_statuses.get(("instagram", item["remote_id"]))
+                retry = status == "failed" and input_data.get("retry_failed")
+                if status in link_tools.TERMINAL_ITEM_STATUSES and not retry:
                     known_items_seen += 1
                     stop_reason = "known_item_seen"
                     break
@@ -259,13 +261,17 @@ async def _collect_saved_pages(
             cursor = next_cursor
             if stop_reason in {"limit_reached", "known_item_seen"} or not cursor:
                 break
+            if cursor in seen_cursors:
+                return _instagram_failure(
+                    "instagram_repeated_cursor",
+                    "Instagram pagination repeated a cursor. The saved position was preserved.",
+                    data={"summary": {"pages_fetched": pages, "stop_reason": "repeated_cursor", "cursor_stored": False}},
+                    category=ErrorCategory.NETWORK,
+                )
+            seen_cursors.add(cursor)
             if max_pages is not None and pages >= max_pages:
                 stop_reason = "max_pages_reached" if input_data.get("max_pages") is not None else "single_page_default"
                 break
-            if cursor in seen_cursors:
-                stop_reason = "repeated_cursor"
-                break
-            seen_cursors.add(cursor)
     except instagram_auth.InstagramPlatformError as exc:
         return _instagram_failure(exc.code, str(exc), details=exc.public_details())
     public_items = [link_tools._public_media_item(item) for item in items]
