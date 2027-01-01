@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from mediagent.core import db
+from mediagent.core import db, library_content
 from mediagent.core.comics import comic_descriptor
 from mediagent.core.tooling import ToolContext
 from mediagent.platforms.pixiv import parser as pixiv_parser
@@ -220,10 +220,14 @@ class PixivLibraryToolTests(unittest.TestCase):
             removed = asyncio.run(
                 registry.run("library.entry.remove", {"path": str(archive)}, context)
             )
-
+            self.assertFalse(removed.is_success)
+            self.assertIn("scope_conflict", removed.error.message)
+            # Preserve the V1 recovery case without exposing a V2 entry-level operation.
+            entry = library_content.resolve_entry(db_path, path=archive)
+            history = library_content.remove_entry(db_path, entry_id=entry["id"], library_root=data_dir / "library")
             rerun = asyncio.run(registry.run("pixiv.comics.package", {}, context))
 
-            self.assertTrue(removed.is_success)
+            self.assertTrue(history["changed"])
             self.assertTrue(rerun.is_success)
             self.assertEqual(rerun.data["summary"]["skipped"], 1)
             self.assertEqual(rerun.data["summary"]["failed"], 0)

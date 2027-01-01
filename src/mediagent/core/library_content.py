@@ -183,7 +183,30 @@ def adopt_media_file(db_path: Path, *, file_id: int) -> dict[str, Any]:
     entry_content_changed = False
     inactive_asset_id: str | None = None
 
+    from mediagent.core import works
+
     with db.connect(db_path) as connection:
+        blocked = works.suppressed(connection, row["media_item_id"], row["file_key"])
+        if blocked:
+            source = connection.execute(
+                "SELECT asset_id FROM asset_sources WHERE media_item_id=?", (row["media_item_id"],)
+            ).fetchone()
+            if not source:
+                raise ValueError("Suppressed work has no matching source.")
+            # Do not unlink a path which may still serve another work, or bind a
+            # new attachment to a deliberately removed work during resync.
+            if row["library_entry_id"] or not current_path or connection.execute(
+                "SELECT 1 FROM library_entries WHERE local_path=? OR trash_path=?",
+                (str(current_path), str(current_path)),
+            ).fetchone():
+                return {"adopted": False, "suppressed": True, "state": blocked,
+                        "asset_id": source[0], "entry_id": row["library_entry_id"],
+                        "reason": f"{blocked}_content_tombstone"}
+            return _suppress_inactive_media_file(
+                db_path, row=row, file_id=file_id, blob_id=blob_id, checksum=checksum,
+                current_path=current_path, inactive_asset_id=str(source[0]),
+                inactive_state=blocked, inactive_path=None, updated_at=now,
+            )
         existing_blob = connection.execute(
             "SELECT id, size_bytes FROM content_blobs WHERE checksum = ?",
             (checksum,),

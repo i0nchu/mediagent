@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from mediagent.core import library_content, lifecycle
+from mediagent.core import library_content, lifecycle, works
 from mediagent.core.filesystem import (
     PathSafetyError, ensure_inside, lexical_path, normalize_path, require_safe_path, resolve_placeholders,
 )
@@ -404,6 +404,7 @@ def remove_library_entry(context: ToolContext, input_data: dict[str, Any]) -> To
         return selection
     db_path, library_root, entry = selection
     try:
+        works.guard_entry_action(db_path, str(entry["id"]))
         result = library_content.remove_entry(
             db_path,
             entry_id=str(entry["id"]),
@@ -472,6 +473,7 @@ def restore_library_entry(context: ToolContext, input_data: dict[str, Any]) -> T
                     "Managed entry is outside configured library roots.",
                     category=ErrorCategory.FILESYSTEM,
                 )
+        works.guard_entry_action(db_path, str(entry_id))
         result = library_content.restore_entry(
             db_path,
             removal_id=input_data.get("removal_id"),
