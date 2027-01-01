@@ -18,13 +18,13 @@ def _encoded(name: str) -> str:
 _SCRIPT = "\n".join(
     _resource(f"{part}.js")
     for part in (
-        "workspace", "components", "pickers", "playback", "motion", "library", "reel",
+        "workspace", "components", "pickers", "playback", "motion", "work-browser", "work-actions", "library", "reel",
         "zoom-motion", "activity",
     )
 )
 _STYLES = "\n".join(
     _resource(f"{part}.css")
-    for part in ("workspace", "components", "pickers", "playback", "motion", "zoom-motion")
+    for part in ("workspace", "components", "pickers", "playback", "motion", "zoom-motion", "works")
 )
 SCRIPT_HASH = b64encode(sha256(_SCRIPT.encode()).digest()).decode("ascii")
 WEBUI_HTML = (

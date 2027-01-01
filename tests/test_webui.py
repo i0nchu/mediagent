@@ -45,12 +45,17 @@ class WebUITests(unittest.TestCase):
                     "asset-lightbox",
                     "asset-type-seg",
                     "asset-platform-filter",
+                    "unit-switch",
+                    "work-back",
+                    "show-members",
                     "/api/health",
                     "/api/jobs",
                     "/api/subscriptions",
                     "/api/providers",
                     "/api/assets",
                     "/api/assets/batch",
+                    "/api/works/query",
+                    "/api/works/actions",
                     "/api/setup",
                 ):
                     self.assertIn(token, html)

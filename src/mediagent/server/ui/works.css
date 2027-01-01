@@ -1,0 +1,66 @@
+/* Scope changes which records can be acted on. Layout remains a separate control. */
+#unit-switch { flex:none }
+#unit-switch button { padding-inline:14px }
+#unit-switch button[aria-pressed=true] { color:var(--ink); font-weight:600 }
+#unit-switch .active-mark { background:var(--hover) }
+.light #unit-switch .active-mark { background:var(--panel) }
+#unit-switch:not([hidden]) ~ #total,#work-back:not([hidden]) + #total {
+  padding:0; color:var(--muted); background:none; font-variant-numeric:tabular-nums;
+}
+#work-back,#earlier { color:var(--accent); background:var(--field); gap:4px }
+#work-label { margin-block:0 16px; font-size:1.125rem; overflow-wrap:anywhere }
+#show-members { justify-content:flex-start; background:var(--field); color:var(--accent) }
+#show-members svg:last-child { margin-left:auto }
+#tags .inherited { background:none; border:1px solid var(--line); color:var(--muted) }
+#earlier { margin:0 auto 12px; padding-inline:16px }
+#assets { overflow-anchor:none }
+#assets .stack { flex:none; gap:4px; font-size:.8125rem; padding-inline:8px; color:var(--muted) }
+#assets .stack svg { width:16px; height:16px }
+#assets.selecting .stack { display:none }
+#assets.selecting .open[aria-disabled=true] { opacity:.55 }
+#assets:not(.list) .stack {
+  position:absolute; left:4px; top:4px; min-width:var(--tap);
+  isolation:isolate; background:none; color:white;
+}
+#assets:not(.list) .stack::before {
+  content:""; position:absolute; inset:6px 0; z-index:-1;
+  border-radius:8px; background:#0c0d16b3; box-shadow:inset 0 0 0 1px #fff2;
+}
+#assets:not(.list) .tile:has(.stack) .open .thumb em { top:auto; bottom:8px; left:auto; right:8px }
+#assets.mosaic .tile:first-child:has(.stack,.item-state:not([hidden])) .open .thumb em {
+  top:10px; left:auto; bottom:auto; right:calc(var(--tap) + 8px);
+}
+#assets .stack span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#assets:not(.list) .stack { max-width:calc(100% - var(--tap) - 12px) }
+#assets .item-state { font-size:.75rem; color:var(--muted); flex:none }
+#assets:not(.list) .item-state {
+  position:absolute; top:50px; left:8px; padding:3px 6px; border-radius:6px;
+  pointer-events:none; color:#fff; background:#0c0d16c9;
+}
+#assets:not(.list) .tile:not(:has(.stack)) .item-state { top:10px }
+@media (hover:hover) and (pointer:fine) {
+  #assets:not(.list) .stack:hover::before { background:#0c0d16e6 }
+}
+@media (max-width:1100px) {
+  #unit-switch button { padding-inline:10px }
+}
+@media (max-width:560px), (min-width:901px) and (max-width:980px) {
+  .title:has(:is(#unit-switch,#work-back):not([hidden])) #title {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+  }
+  #unit-switch button { min-width:44px; padding-inline:8px }
+}
+@media (max-width:560px) {
+  #assets:not(.list) .stack { top:0; left:4px }
+  #assets .item-state { font-size:.6875rem }
+  #assets.list .item-state { max-width:4em }
+  #assets.list .stack { max-width:22%; padding-inline:4px }
+  #assets.list .tile:has(.item-state:not([hidden])) .thumb { width:48px }
+  #assets .tile:has(.item-state:not([hidden])) .sub { display:none }
+  #work-back { padding-inline:6px }
+  #batch:has(#choose-all) #choose-all { padding-inline:4px }
+}
+@media (max-width:370px) {
+  .heading:has(:is(#unit-switch,#work-back):not([hidden])) .brand-row { display:none }
+  .heading:has(:is(#unit-switch,#work-back):not([hidden])) .title { grid-column:1 / span 2 }
+}

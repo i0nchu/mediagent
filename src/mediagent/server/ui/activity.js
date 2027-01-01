@@ -228,7 +228,8 @@ document.addEventListener("click",e => {
   else if (b.dataset.open) run(() => openDialog(b.dataset.open),b);
   else if (b.hasAttribute("data-reset")) {
     $("#filters").hidePopover?.();
-    run(() => navigate(state.view));
+    if (state.parent) clearWorkFilters();
+    else run(() => navigate(state.view));
   }
   else if (b.hasAttribute("data-refresh")) run(state.authenticated ? refresh : start);
   else if (b.id === "multi") {

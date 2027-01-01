@@ -30,7 +30,21 @@ function updateFilters() {
     $("#sort").value !== "newest" && $("#sort").selectedOptions[0].textContent];
   note.innerHTML = `<button data-reset aria-label="清除篩選">${esc(summary.filter(Boolean).join(" · "))} ${icon("close")}</button>`;
 }
-async function loadLibrary(signal) {
+function paintFilters(data) {
+  const sources = new Set(data.facets.platforms);
+  if (state.origin) sources.add(state.origin);
+  const select = $("#asset-platform-filter");
+  select.replaceChildren(new Option("全部來源",""));
+  for (const s of sources) select.add(new Option(s === "local" ? "本機" : s,s));
+  select.value = state.origin;
+  syncPickers();
+  for (const b of $$("#asset-type-seg button")) {
+    const kind = b.dataset.value;
+    b.hidden = kind && kind !== "liked" && state.kind !== kind && !data.facets.media_types.includes(kind);
+  }
+}
+async function loadLibrary(signal,step) {
+  if (state.works) return loadWorks(signal,step);
   const params = {state:removed() ? "removed" : "active", sort:$("#sort").value,
     media_type:state.kind === "liked" ? "" : state.kind, platform:state.origin,
     offset:state.page * pageSize, limit:pageSize};
@@ -46,17 +60,7 @@ async function loadLibrary(signal) {
     // Do not let edits mutate an ETag-validated snapshot.
     state.items = data.assets.map(item => ({...item}));
     state.total = data.total;
-    const sources = new Set(data.facets.platforms);
-    if (state.origin) sources.add(state.origin);
-    const select = $("#asset-platform-filter");
-    select.replaceChildren(new Option("全部來源",""));
-    for (const s of sources) select.add(new Option(s === "local" ? "本機" : s,s));
-    select.value = state.origin;
-    syncPickers();
-    for (const b of $$("#asset-type-seg button")) {
-      const kind = b.dataset.value;
-      b.hidden = kind && kind !== "liked" && state.kind !== kind && !data.facets.media_types.includes(kind);
-    }
+    paintFilters(data);
     showCount($("#total"),data.total);
     $("#pages").innerHTML = pager(state.page, data.total, pageSize);
     renderItems();
@@ -71,13 +75,20 @@ function setLayout(layout) {
   $("#assets").classList.toggle("selecting",state.selecting);
 }
 function syncSelection(tile) {
-  $("#multi").disabled = !state.items.length;
+  $("#multi").disabled = $("#assets").inert || !state.items.some(selectable);
   $("#multi").setAttribute("aria-pressed",String(state.selecting));
   $("#batch").hidden = !state.selecting;
   $("#assets").classList.toggle("selecting",state.selecting);
   const count = state.selected.size;
+  if (state.works) {
+    // Never discard selected IDs when moving the bounded cursor window.
+    $("#earlier").disabled = count > 0;
+    for (const button of $$("#pages [data-step]"))
+      button.disabled = count > 0 || !cursorFor(Number(button.dataset.step));
+  }
   showCount($("#selected b"),count);
-  $("#choose-all").textContent = count === state.items.length ? "全部取消" : "全選本頁";
+  $("#choose-all").textContent = count && count === state.items.filter(selectable).length
+    ? "全部取消" : state.works ? "全選已載入" : "全選本頁";
   $("#batch-tags").hidden = removed();
   $("#batch input").disabled = removed();
   $("#batch-tags button").disabled = !count;
@@ -89,8 +100,13 @@ function syncSelection(tile) {
   }
   for (const t of tile ? [tile] : $$("#assets .tile")) {
     const button = t.firstElementChild;
-    if (state.selecting) button.setAttribute("aria-pressed",String(state.selected.has(t.dataset.key)));
-    else button.removeAttribute("aria-pressed");
+    if (state.selecting) {
+      button.setAttribute("aria-pressed",String(state.selected.has(t.dataset.key)));
+      button.setAttribute("aria-disabled",String(!selectable(state.items[button.dataset.item])));
+    } else {
+      button.removeAttribute("aria-pressed");
+      button.removeAttribute("aria-disabled");
+    }
   }
 }
 function libraryEmpty() {
@@ -100,6 +116,7 @@ function libraryEmpty() {
   if (state.kind || state.query || state.origin || state.exact) {
     return empty("找不到相符的媒體","試試其他檔名、標籤或來源。",'<button data-reset>清除篩選</button>');
   }
+  if (state.parent) return empty("這件作品已沒有可用項目","可返回作品清單繼續瀏覽。","");
   if (removed()) return empty("沒有已移除的檔案","移除的媒體會留在這裡，清理前隨時可以還原。",'<a class="btn" href="#library">回媒體庫</a>');
   return empty("加入第一筆媒體","貼上網址，下載完成後就能預覽、搜尋和整理。",
     `<button class="primary" data-open="add">${icon("plus")}新增下載</button><a class="btn" href="#subscriptions">${icon("rss")}追蹤訂閱</a>`);
@@ -119,13 +136,28 @@ function makeTile(item) {
       </span>
       <span class="check">${icon("check")}</span>
     </button>
-    ${removed() ? "" : `<button class="icon like" aria-label="收藏">${icon("heart")}</button>`}`;
+    ${removed() ? "" : `<button class="icon like" aria-label="收藏">${icon("heart")}</button>`}
+    ${canExpand(item) ? `<button class="stack">${icon("stack")}<span></span></button>` : ""}
+    ${item.work_id ? '<span class="item-state" hidden></span>' : ""}`;
   return tile;
 }
 function paintTile(tile,item,index) {
   const button = tile.firstElementChild;
   button.dataset.item = index;
-  button.setAttribute("aria-label",item.filename);
+  const scope = item.work_id ? scopeName(item) : "";
+  button.setAttribute("aria-label",[scope,item.filename,item.review && "歸屬待核對"].filter(Boolean).join(" "));
+  if (item.work_id) {
+    const stack = tile.querySelector(".stack");
+    if (stack) {
+      const filtered = hasMatches(item);
+      const count = filtered ? `符合 ${item.matched_count} 項` : item.member_count;
+      stack.querySelector("span").textContent = count;
+      stack.setAttribute("aria-label",filtered ? `查看符合條件的 ${item.matched_count} 個項目` : `查看全部 ${item.member_count} 個項目`);
+    }
+    const note = tile.querySelector(".item-state");
+    note.hidden = !item.review && !requiresWorkRestore(item) && !(canExpand(item) && item.has_favorites);
+    note.textContent = item.review ? "待核對" : requiresWorkRestore(item) ? "整件移除" : "含收藏項目";
+  }
   const name = tile.querySelector(".name");
   if (name.textContent !== item.filename) {
     const ext = /\.[a-z0-9]{1,8}$/i.exec(item.filename);
@@ -146,19 +178,21 @@ function paintTile(tile,item,index) {
   if (feature.textContent !== info) feature.textContent = info;
   const heart = tile.querySelector(".like");
   if (heart) {
+    heart.hidden = !!item.review;
     heart.setAttribute("aria-pressed",String(liked(item)));
-    heart.dataset.tip = liked(item) ? "取消收藏" : "加入收藏";
-    heart.setAttribute("aria-label",`收藏 ${item.filename}`);
+    heart.dataset.tip = (liked(item) ? "取消收藏" : "收藏") + scope;
+    heart.setAttribute("aria-label",`收藏${scope} ${item.filename}`);
   }
 }
-function renderItems() {
+function renderItems(instant = false) {
   const el = $("#assets");
+  el.inert = false;
   if (!state.items.length) { endSelection(); el.innerHTML = libraryEmpty(); }
   else {
     el.querySelector(".empty")?.remove();
     const changed = state.items.length !== el.childElementCount ||
       state.items.some((item,i) => el.children[i].dataset.key !== item.item_key);
-    const before = changed && galleryPositions();
+    const before = changed && !instant && galleryPositions();
     const keep = new Set(state.items.map(a => a.item_key));
     const tiles = new Map();
     for (const tile of Array.from(el.children)) {
@@ -166,7 +200,14 @@ function renderItems() {
       else tile.remove();
     }
     state.items.forEach((item,index) => {
-      const tile = tiles.get(item.item_key) || makeTile(item);
+      let tile = tiles.get(item.item_key);
+      // New cover or management policy under the same stable key.
+      if (tile && item.work_id && (tile.querySelector("img")?.getAttribute("src") !== (item.thumbnail_url || undefined)
+          || !!tile.querySelector(".stack") !== canExpand(item))) {
+        tile.remove();
+        tile = null;
+      }
+      tile ||= makeTile(item);
       paintTile(tile,item,index);
       if (el.children[index] !== tile) el.insertBefore(tile,el.children[index] || null);
     });
@@ -182,12 +223,18 @@ $("#assets").onclick = e => {
   const tile = e.target.closest(".tile");
   if (!tile) return;
   const index = Number(tile.firstElementChild.dataset.item);
+  if (e.target.closest(".stack")) {
+    const item = state.items[index];
+    return enterWork(item,hasMatches(item));
+  }
   if (e.target.closest(".like")) return run(() => toggleLike(state.items[index]));
   if (!state.selecting) return showItem(index);
+  if (state.items[index].review) return report(new Error(errors.needs_review));
+  if (requiresWorkRestore(state.items[index])) return report(new Error(errors.work_removed));
   const key = tile.dataset.key;
   if (e.shiftKey && state.anchor != null) {
     const start = Math.min(index,state.anchor);
-    for (const a of state.items.slice(start,Math.max(index,state.anchor)+1)) state.selected.add(a.item_key);
+    for (const a of state.items.slice(start,Math.max(index,state.anchor)+1)) if (selectable(a)) state.selected.add(a.item_key);
     syncSelection();
     return;
   }
@@ -214,6 +261,7 @@ $("#asset-type-seg").onclick = e => {
   if (b && b.dataset.value !== state.kind) { state.kind = b.dataset.value; b.scrollIntoView({block:"nearest",inline:"nearest"}); filter(); }
 };
 function filter() {
+  resetWorkList();
   state.origin = $("#asset-platform-filter").value;
   state.page = 0;
   endSelection();
@@ -249,7 +297,8 @@ const savedLayout = preference("layout");
 setLayout(["compact","list","grid"].includes(savedLayout) ? savedLayout : "mosaic");
 $("#choose-all").onclick = () => {
   state.anchor = null;
-  state.selected = state.selected.size === state.items.length ? new Set() : new Set(state.items.map(a => a.item_key));
+  const allowed = state.items.filter(selectable);
+  state.selected = state.selected.size === allowed.length ? new Set() : new Set(allowed.map(a => a.item_key));
   syncSelection();
 };
 $("#clear").onclick = () => endSelection();
@@ -263,6 +312,7 @@ $("#batch-change").onclick = () => run(() => batch(removed() ? "restore" : "remo
 let changing = false;
 async function batch(action,items,tag) {
   if (!items.length || changing) return;
+  if (items[0].work_id) return workBatch(action,items,tag);
   const view = state.view;
   const assets = new Set(), entries = new Set();
   for (const a of items) {
@@ -309,10 +359,11 @@ function showItem(index,direction = 0) {
   preview.querySelector(".error")?.remove();
   const player = $("#player");
   if (player.classList.contains("zoomed")) zoom(false);
-  $("#zoom").hidden = removed() || a.preview_kind !== "image";
+  $("#zoom").hidden = removed() || !a.media_url || a.preview_kind !== "image";
   const url = esc(a.media_url);
   disposePlayer();
-  if (removed()) player.textContent = "還原後即可預覽";
+  if (removed()) player.textContent = requiresWorkRestore(a) ? "這件作品已整件移除，還原作品後即可預覽。" : "還原後即可預覽";
+  else if (!a.media_url) player.textContent = "目前沒有可用的檔案。";
   else if (a.preview_kind === "image") player.innerHTML = `<img alt="${esc(a.filename)}" src="${url}">`;
   else if (a.preview_kind === "video") player.innerHTML = `<video playsinline src="${url}"></video>`;
   else if (a.preview_kind === "audio") player.innerHTML = `<audio src="${url}"></audio>`;
@@ -333,21 +384,33 @@ function showItem(index,direction = 0) {
     player.textContent = "無法預覽，請確認原檔是否存在。";
   };
   if (media?.matches("audio,video")) mountPlayback(media);
-  $("#position").textContent = `${state.page * pageSize + index + 1} / ${state.total}`;
-  $("#prev").disabled = state.page === 0 && index === 0;
-  $("#next").disabled = state.page * pageSize + index + 1 >= state.total;
+  const position = (a.work_id ? workOffset() : state.page * pageSize) + index + 1;
+  const unit = a.work_id ? scopeName(a)+" " : "";
+  $("#position").textContent = unit + position + (state.total == null ? "" : " / "+state.total);
+  $("#prev").disabled = index === 0 && !(a.work_id ? cursorFor(-1) : state.page);
+  $("#next").disabled = a.work_id ? index === state.items.length-1 && !cursorFor(1) : position >= state.total;
   $("#file-title").textContent = a.filename;
+  $("#show-members").hidden = !canExpand(a);
+  if (canExpand(a)) {
+    const text = `查看全部 ${a.member_count} 個項目`;
+    $("#show-members").setAttribute("aria-label",text);
+    $("#show-members").innerHTML = icon("stack")+esc(text)+icon("right");
+  }
   $("#metadata").innerHTML = `<div>${kinds[a.media_type]} · ${bytes(a.size_bytes)} · ${esc(a.platform === "local" ? "本機" : a.platform)}</div>
     <div>加入於 ${date(a.created_at)}</div>${a.author_name ? `<div>作者　${esc(a.author_name)}</div>` : ""}
     ${a.source_url ? `<a href="${esc(a.source_url)}" target="_blank" rel="noreferrer">開啟原始連結 ${icon("external")}</a>` : ""}
-    ${a.sibling_count > 1 ? `<div>此組共 ${a.sibling_count} 個檔案，共用標籤。</div>` : ""}`;
+    ${!a.work_id && a.sibling_count > 1 ? `<div>此組共 ${a.sibling_count} 個檔案，共用標籤。</div>` : ""}
+    ${a.review ? "<div>舊資料歸屬待核對，暫時僅供瀏覽。</div>" : ""}
+    ${a.mode === "whole" && a.media_type === "comic" ? "<div>漫畫以整章管理。</div>" : ""}`;
   clearFieldError($("#tag-form input"));
   $("#tag-form input").value = "";
-  $("#tag-form").hidden = removed();
+  $("#tag-form").hidden = removed() || !!a.review;
   paintTags(a);
-  $("#file-actions").innerHTML = removed() ? `<button class="primary">${icon("restore")}還原</button>` :
-    `<a class="btn primary" href="${url}${url.includes("?") ? "&" : "?"}download=1">${icon("download")}下載原檔</a>
-     <button class="danger">${icon("trash")}移除</button>`;
+  const download = a.media_url && !removed() ?
+    `<a class="btn primary" href="${url}${url.includes("?") ? "&" : "?"}download=1">${icon("download")}下載原檔</a>` : "";
+  const action = removed() ? `<button class="primary">${icon("restore")}還原${requiresWorkRestore(a) ? "整件作品" : unit.trim()}</button>` :
+    `<button class="danger">${icon("trash")}移除${unit.trim()}</button>`;
+  $("#file-actions").innerHTML = download + (a.review ? "" : action);
   hideHint();
   const opening = !preview.open;
   if (opening) preview.showModal();
@@ -358,12 +421,18 @@ function showItem(index,direction = 0) {
 }
 const editing = new Set();
 function paintTags(a) {
-  $("#love").hidden = removed();
+  $("#love").hidden = removed() || !!a.review;
   $("#love").setAttribute("aria-pressed",String(liked(a)));
-  $("#love").dataset.tip = (liked(a) ? "取消收藏" : "加入收藏") + " (F)";
-  $("#tags").innerHTML = a.tags.filter(t => t !== favorite && !/^(source|type):/i.test(t))
-    .map(t => removed() ? `<span class="pill">${esc(t)}</span>` :
-      `<button data-tag="${esc(t)}" aria-label="移除標籤 ${esc(t)}">${esc(t)} ${icon("close")}</button>`).join("") || "<small>尚無標籤</small>";
+  const scope = a.work_id ? scopeName(a) : "";
+  $("#love").setAttribute("aria-label","收藏"+scope);
+  $("#love").dataset.tip = (liked(a) ? "取消收藏" : "加入收藏") + scope + " (F)";
+  $(".details h3").textContent = scope + "標籤";
+  const visible = t => t !== favorite && !/^(source|type):/i.test(t);
+  const own = a.tags.filter(visible).map(t => removed() || a.review ? `<span class="pill">${esc(t)}</span>` :
+    `<button data-tag="${esc(t)}" aria-label="移除標籤 ${esc(t)}">${esc(t)} ${icon("close")}</button>`).join("");
+  const inherited = (a.inherited_tags || []).filter(visible)
+    .map(t => `<span class="pill inherited">作品 · ${esc(t)}</span>`).join("");
+  $("#tags").innerHTML = own+inherited || "<small>尚無標籤</small>";
 }
 function assignTags(id,tags) {
   state.items.forEach((item,index) => {
@@ -374,6 +443,7 @@ function assignTags(id,tags) {
   });
 }
 async function editTags(a,changes,optimistic) {
+  if (a.work_id) return editWorkTags(a,changes,optimistic);
   const id = a.asset_id;
   if (editing.has(id)) return;
   editing.add(id);
@@ -389,7 +459,8 @@ async function editTags(a,changes,optimistic) {
   if (!preview.open && libraryView() && (state.kind === "liked" || state.query)) await refresh(true);
 }
 function toggleLike(a) {
-  if (!editing.has(a.asset_id) && !liked(a)) {
+  if (a.review || removed()) return;
+  if (!editing.has(a.work_id || a.asset_id) && !liked(a)) {
     const heart = preview.open ? $("#love") : $("#assets").children[state.items.indexOf(a)]?.querySelector(".like");
     if (heart) pulseFavorite(heart);
   }
@@ -399,7 +470,7 @@ function toggleLike(a) {
 $("#love").onclick = () => run(() => toggleLike(state.items[state.index]));
 async function changeTag(changes) {
   const a = state.items[state.index];
-  if (editing.has(a.asset_id)) return;
+  if (a.review || editing.has(a.work_id || a.asset_id)) return;
   preview.inert = true;
   try {
     await editTags(a,changes);
@@ -533,6 +604,7 @@ $("#file-actions").onclick = e => {
   if (!e.target.closest("button")) return;
   const a = state.items[state.index];
   const action = removed() ? "restore" : "remove";
+  if (a.work_id) return run(() => workBatch(action,[a],null,requiresWorkRestore(a)),e.target.closest("button"));
   run(async () => {
     if (action === "remove" && !await ask(a.media_type === "comic" ? "移除整部漫畫？" : "移除此檔案？",
       `「${a.filename}」將移到「已移除」，清理前可還原。`,"移除")) return;
@@ -547,18 +619,22 @@ async function move(delta,slide) {
   const fromReel = reel.contains(document.activeElement);
   let index = state.index + delta;
   if (index < 0 || index >= state.items.length) {
-    const previous = state.page;
+    const previous = state.works ? edge(delta) : state.page;
     state.anchor = null;
-    state.page += delta;
+    if (!state.works) state.page += delta;
     preview.inert = true;
-    try { await refresh(true); } catch (e) { state.page = previous; throw e; }
+    try { await refresh(true,delta); } catch (e) {
+      if (!state.works) state.page = previous;
+      throw e;
+    }
     finally {
       preview.inert = false;
-      if (fromReel && state.page === previous && preview.open && !curtain.open)
+      if (fromReel && preview.open && !curtain.open)
         reel.querySelector("[aria-current]")?.focus({preventScroll:true});
     }
-    if (!state.items.length || state.page === previous) { preview.close(); return; }
-    index = delta < 0 ? state.items.length - 1 : 0;
+    if (!state.items.length || (state.works ? edge(delta) : state.page) === previous) { preview.close(); return; }
+    index = state.works ? (delta < 0 ? edge(delta).count-1 : state.items.length-edge(delta).count)
+      : (delta < 0 ? state.items.length-1 : 0);
   }
   if (preview.open) {
     showItem(index,slide ? delta : 0);

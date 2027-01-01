@@ -6,6 +6,7 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => (
   {"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[ch]
 ));
 const paths = {
+  stack:"M9 3h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 8v10a3 3 0 0 0 3 3h10",
   eye:"M2 12c4-9 16-9 20 0-4 9-16 9-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
   drive:"M3 13 5.3 5.5Q5.7 4 7.2 4h9.6q1.5 0 1.9 1.5L21 13M5 12h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Zm2 4h.1m3 0h.1",
   chevron:"m6 9 6 6 6-6",
@@ -50,6 +51,7 @@ function icon(name) {
 $$("[data-icon]").forEach(el => el.insertAdjacentHTML("afterbegin", icon(el.dataset.icon)));
 const labels = {library:"媒體庫", queue:"下載佇列", subscriptions:"追蹤訂閱", trash:"已移除", providers:"來源模組"};
 const state = {
+  works:false, unit:"works", parent:null,
   view:"library", page:0, jobsPage:0, status:"", kind:"", origin:"", query:"", exact:"",
   items:[], selected:new Set(), selecting:false, layout:"grid", index:0, total:0, authenticated:false,
 };
@@ -124,6 +126,15 @@ function ask(title, message, action) {
   return new Promise(resolve => modal.addEventListener("close", () => resolve(modal.returnValue === "ok"), {once:true}));
 }
 const errors = {
+  stale_cursor:"清單已更新，請重新整理。",
+  revision_conflict:"作品已變更，請重新整理後再選取。",
+  scope_conflict:"這件作品需整組管理，請回到作品檢視。",
+  needs_review:"舊資料的歸屬待核對，目前僅供瀏覽。",
+  operation_pending:"上次操作仍在處理中，稍後再試。",
+  work_removed:"這件作品已整件移除。請結束多選，開啟項目並選「還原整件作品」。",
+  content_unavailable:"找不到可用的檔案，請檢查媒體庫。",
+  not_found:"找不到這件作品，請重新整理。",
+  operation_conflict:"這筆操作已變更，請重新整理。",
   request_too_large:"一次送出的資料太多，請分批加入。",
   invalid_asset_tags:"標籤限 80 字以內，請避開保留前綴 source: 和 type:。",
   transient_network:"來源暫時無法連線，請稍後再試。", auth_required:"請先在伺服器設定來源帳號和工作階段。",
@@ -159,7 +170,9 @@ async function api(url, method = "GET", body, signal) {
   }
   if (!res.ok || !data) {
     const detail = data?.detail;
-    const message = errors[detail?.code] || detail?.message || (res.status === 422 ? "請檢查欄位內容。" : "服務回應異常（" + res.status + "）");
+    const message = detail?.code === "invalid_target" && url.startsWith("/api/works/")
+      ? "選取的項目已變更，請重新整理。"
+      : errors[detail?.code] || detail?.message || (res.status === 422 ? "請檢查欄位內容。" : "服務回應異常（" + res.status + "）");
     const error = new Error(Number.isInteger(detail?.index) ? "第 " + detail.index + " 筆網址有誤。" + message : message);
     error.code = detail?.code;
     throw error;
@@ -196,7 +209,7 @@ function lock() {
   state.version = null;
   $("#rows").lastHTML = "";
   $("#filters").hidePopover?.();
-  for (const name of ["assets","rows","metadata","storage","tags","choices","player","total","filter-note","file-title","file-actions","confirm-title","confirm p","toast","notice","asset-platform-filter","source","pages","pending","position","job-filters"]) {
+  for (const name of ["assets","rows","metadata","storage","tags","choices","player","total","filter-note","file-title","file-actions","confirm-title","confirm p","toast","notice","asset-platform-filter","source","pages","pending","position","job-filters","work-label","show-members"]) {
     $("#" + name).replaceChildren();
   }
   dismissToast();
@@ -208,6 +221,7 @@ async function health() {
   const changed = state.version !== h.revision;
   state.version = h.revision;
   state.authenticated = true;
+  state.works = h.works_enabled === true;
   $("#logout").hidden = !h.auth_required;
   $("#dot").classList.toggle("ok", h.worker_running);
   const status = h.worker_running ? "背景服務運作中" : "背景服務已停止";
@@ -221,6 +235,8 @@ async function health() {
 }
 function clearFilters() {
   clearTimeout(searchTimer);
+  resetWorkList();
+  state.parent = null;
   state.page = 0;
   state.query = state.exact = state.kind = state.origin = $("#query").value = "";
   showSearch(false);
@@ -245,6 +261,7 @@ async function navigate(view, {query = "", exact = ""} = {}) {
   $("#job-filters").hidden = view !== "queue";
   if (query) $("#find").setAttribute("aria-expanded","true");
   $("#title").textContent = labels[view];
+  showUnit();
   if (switched) {
     $("#total").textContent = "";
     $("#rows").replaceChildren();
@@ -263,7 +280,7 @@ async function navigate(view, {query = "", exact = ""} = {}) {
   window.scrollTo(0,0);
   await refresh();
 }
-async function refresh(quiet = false) {
+async function refresh(quiet = false, step = 0) {
   if (!state.authenticated) return;
   const id = ++revision;
   pendingRead?.abort();
@@ -275,10 +292,10 @@ async function refresh(quiet = false) {
   if (libraryView()) updateFilters();
   try {
     const {signal} = pendingRead;
-    const render = await (libraryView() ? loadLibrary(signal) : loadActivity(state.view,signal));
+    const render = await (libraryView() ? loadLibrary(signal,step) : loadActivity(state.view,signal));
     if (id !== revision) return;
     // A slow filter response must never retarget a visible preview or its actions.
-    if (preview.open && !preview.inert) {
+    if ((preview.open && (!step || !preview.inert)) || (step && state.selecting)) {
       dirty = true;
       return;
     }
@@ -414,7 +431,10 @@ document.addEventListener("keydown", event => {
   if (!dialog()) {
     if (key === "n") run(() => openDialog("add"));
     if (key === "/" && libraryView()) { event.preventDefault(); showSearch(true); }
-    if (key === "escape" && state.selecting && !$("#filters").matches(":popover-open")) endSelection();
+    if (key === "escape" && !$("#filters").matches(":popover-open")) {
+      if (state.selecting) endSelection();
+      else if (state.parent) $("#work-back").click();
+    }
   }
   if (dialog() !== preview || event.target.closest("video,audio") || preview.inert) return;
   if (key === "z" && !$("#zoom").hidden) $("#zoom").click();

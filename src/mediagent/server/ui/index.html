@@ -34,7 +34,15 @@
   </header>
   <main id="main" tabindex="-1">
     <div class="heading">
-      <div class="title"><h1 id="title">媒體庫</h1><span id="total" aria-live="polite"></span></div>
+      <div class="title">
+        <h1 id="title">媒體庫</h1>
+        <div id="unit-switch" class="segment" role="group" aria-label="瀏覽單位" hidden>
+          <button data-unit="works" data-tip="依作品分組">作品</button>
+          <button data-unit="members" data-tip="展開可分項管理的作品">項目</button>
+        </div>
+        <button id="work-back" data-icon="left" hidden>返回作品</button>
+        <span id="total" aria-live="polite"></span>
+      </div>
       <form role="search" id="search">
         <span data-icon="search"></span>
         <input type="search" id="query" aria-label="搜尋媒體庫" placeholder="搜尋媒體" maxlength="512" autocomplete="off" autocorrect="off" autocapitalize="none" enterkeyhint="search" spellcheck="false">
@@ -86,6 +94,7 @@
     </div>
     <div id="notice" role="alert" hidden></div>
     <section id="library" aria-label="媒體檔案">
+      <h2 id="work-label" hidden></h2>
       <div id="filter-note" hidden></div>
       <form id="batch" hidden>
         <span id="selected" aria-live="polite">已選 <b>0</b> 筆</span>
@@ -94,6 +103,7 @@
         <button type="button" id="batch-change"></button>
         <button type="button" id="clear" class="icon" aria-label="取消多選" data-icon="close"></button>
       </form>
+      <button id="earlier" data-icon="left" hidden>載入前一批</button>
       <div id="assets" class="grid"></div>
       <div id="pages" class="actions"></div>
     </section>
@@ -176,6 +186,7 @@
         <button class="icon" data-close data-icon="close" aria-label="關閉" data-tip="關閉 (Esc)" autofocus></button>
       </div>
       <h2 id="file-title"></h2>
+      <button id="show-members" hidden aria-label="查看作品項目"></button>
       <div id="metadata"></div>
       <h3>標籤</h3><div id="tags"></div>
       <form id="tag-form" autocomplete="off"><input aria-label="新增標籤" maxlength="80" required placeholder="新增標籤"><button>加入</button></form>
