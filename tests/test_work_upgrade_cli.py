@@ -61,6 +61,15 @@ class UpgradeCommandTests(unittest.TestCase):
             db.initialize_database(other)
         self.assertFalse(list(self.root.glob("*.before-v20-*")))
 
+    def test_subscription_first_library_can_initialize_without_losing_targets(self):
+        from mediagent.core.subscriptions import create_subscription, get_subscription
+
+        path = self.root / "subscriptions.db"
+        sub = create_subscription(path, provider="instagram", target_kind="favorites", target="")
+        db.initialize_database(path)
+        self.assertEqual(db.get_schema_version(path), "20")
+        self.assertEqual(get_subscription(path, sub["id"])["target_kind"], "favorites")
+
     def test_existing_destination_or_journal_is_never_reused(self):
         for suffix in ("-wal", "-journal", "-shm", ""):
             with self.subTest(suffix=suffix):

@@ -16,8 +16,21 @@ def _check(c: sqlite3.Connection) -> str | None:
         raise ValueError("Unsupported database schema. Open with the matching Mediagent release.")
     if version is None and c.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1"
-    ).fetchone() and not db._table_exists(c, "media_items"):
-        raise ValueError("Unsupported database schema. Expected a Mediagent library.")
+    ).fetchone():
+        # Standalone commands may create their own tables before the first
+        # library initialization. Recognize them by their existing columns.
+        components = {
+            "media_items": {"platform", "remote_id"},
+            "subscriptions": {"provider", "target_kind", "target_id"},
+            "provider_settings": {"provider_id", "enabled", "settings_json"},
+            "intake_jobs": {"input_url", "status", "max_attempts"},
+            "comic_sync_albums": {"provider", "account_key", "album_id"},
+            "link_delivery_jobs": {"link_id", "status", "attempt_count"},
+            "asset_tagging_jobs": {"asset_id", "status"},
+        }
+        if not any(keys <= {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+                   for table, keys in components.items()):
+            raise ValueError("Unsupported database schema. Expected a Mediagent library.")
     if version == "19":
         for table, columns in {
             "assets": {"id", "state", "metadata_json"},
