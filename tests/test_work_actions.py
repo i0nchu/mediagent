@@ -365,6 +365,22 @@ class WorkActionsTests(unittest.TestCase):
         self.assertTrue(all(m["state"] == "active" for m in self.members("b")))
         self.assertFalse((self.root / "pictures" / "a-new.jpg").exists())
 
+    def test_redownload_keeps_the_original_recoverable_entry_and_restore_path(self):
+        entry = self.adopt("a", "1", b"original")
+        self.execute("remove-first", "remove", self.target("a", 0))
+        suppressed = self.adopt("a", "1", b"changed on upstream")
+        self.assertTrue(suppressed["suppressed"])
+        self.assertEqual(suppressed["entry_id"], entry["entry_id"])
+        path = self.root / "pictures" / "a-1.jpg"
+        self.assertFalse(path.exists())
+        record = self.rows("SELECT f.local_path, f.checksum, b.checksum AS original FROM media_files f "
+                           "JOIN library_entries e ON f.library_entry_id=e.id "
+                           "JOIN content_blobs b ON b.id=e.content_blob_id")[0]
+        self.assertEqual(Path(record["local_path"]).read_bytes(), b"original")
+        self.assertEqual(record["checksum"], record["original"])
+        self.assertTrue(self.execute("restore-first", "restore", self.target("a", 0))["ok"])
+        self.assertEqual(path.read_bytes(), b"original")
+
     def test_removed_shared_slot_cannot_be_revived_by_a_resync(self):
         self.overlap()
         self.execute("remove-y", "remove", self.target("a", 1))

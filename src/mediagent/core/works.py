@@ -279,10 +279,23 @@ def _populate(
     if len(sources) > 1:
         # Once equivalent V1 sources may diverge on a later resync. Retain
         # their exact edges, but never treat the resulting union as one edit.
-        source_entries = {s["sid"]: set() for s in sources}
+        source_entries = defaultdict(set)
         for record in records:
             source_entries[record["sid"]].add(record["eid"])
-        first = source_entries[sources[0]["sid"]]
+        # V1 gaps are unproven. A live provenance-only source (e.g. a
+        # suppressed redownload) owns no slot and cannot conflict with one.
+        for source in sources:
+            sid = source["sid"]
+            if sid not in source_entries and (
+                not wid
+                or c.execute(
+                    """SELECT 1 FROM media_files f JOIN member_files r ON r.media_file_id=f.id
+                       WHERE f.media_item_id=? LIMIT 1""",
+                    (sid,),
+                ).fetchone()
+            ):
+                ambiguous = True
+        first = next(iter(source_entries.values()), set())
         ambiguous |= any(ids != first for ids in source_entries.values())
     comic = asset["media_type"] == "comic" or any(
         e["role"] in ("comic_archive", "source_page") for e in entries.values()

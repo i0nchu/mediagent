@@ -195,7 +195,50 @@ def adopt_media_file(db_path: Path, *, file_id: int) -> dict[str, Any]:
                 raise ValueError("Suppressed work has no matching source.")
             # Do not unlink a path which may still serve another work, or bind a
             # new attachment to a deliberately removed work during resync.
-            if row["library_entry_id"] or not current_path or connection.execute(
+            if row["library_entry_id"]:
+                # upsert_media_file may have recorded a fresh download for this
+                # exact slot before adoption. Preserve its original Entry edge
+                # and bytes, even when another Work keeps the Entry active.
+                connection.execute("BEGIN IMMEDIATE")
+                if works.suppressed(connection, row["media_item_id"], row["file_key"]) != blocked:
+                    raise ValueError("Scope changed while suppressing a download.")
+                saved = connection.execute(
+                    """SELECT e.*,b.checksum,b.size_bytes,b.mime_type FROM library_entries e
+                       JOIN content_blobs b ON b.id=e.content_blob_id JOIN media_files f ON f.library_entry_id=e.id
+                       WHERE e.id=? AND f.id=? AND f.checksum=? AND f.local_path IS ?""",
+                    (row["library_entry_id"], file_id, row["checksum"], row["local_path"]),
+                ).fetchone()
+                if not saved:
+                    raise ValueError("Source slot changed while suppressing a download.")
+                target = saved["local_path"] if saved["state"] == "active" else saved["trash_path"]
+                if current_path and current_path.is_file() and not connection.execute(
+                    """SELECT 1 FROM library_entries WHERE trash_path=? COLLATE NOCASE
+                       OR (state='active' AND local_path=? COLLATE NOCASE)
+                       UNION ALL SELECT 1 FROM media_files WHERE id!=? AND local_path=? COLLATE NOCASE LIMIT 1""",
+                    (str(current_path), str(current_path), file_id, str(current_path)),
+                ).fetchone():
+                    # Discard only a verified re-download in the same managed
+                    # directory tree. Never remove a reused presentation path.
+                    relative = Path(saved["library_relative_path"] or "")
+                    original = Path(saved["local_path"] or "")
+                    if (relative.parts and not relative.is_absolute() and ".." not in relative.parts
+                            and len(original.parents) >= len(relative.parts)):
+                        root = original.parents[len(relative.parts) - 1]
+                        if original == root / relative and current_path.is_relative_to(root):
+                            _require_adoption_path(current_path, library_relative_path=relative_path or "",
+                                                   checksum=checksum)
+                            current_path.unlink()
+                connection.execute(
+                    """UPDATE media_files SET local_path=?, library_relative_path=?, checksum=?, size_bytes=?,
+                       mime_type=?, status=?, file_health=?, updated_at=? WHERE id=?""",
+                    (target, saved["library_relative_path"], saved["checksum"], saved["size_bytes"],
+                     saved["mime_type"], "skipped" if saved["state"] == "purged" else "downloaded",
+                     "unknown" if saved["state"] == "active" else saved["state"], now, file_id),
+                )
+                return {"adopted": False, "suppressed": True, "state": blocked,
+                        "asset_id": source[0], "entry_id": saved["id"],
+                        "reason": f"{blocked}_content_tombstone"}
+            if not current_path or connection.execute(
                 "SELECT 1 FROM library_entries WHERE local_path=? OR trash_path=?",
                 (str(current_path), str(current_path)),
             ).fetchone():
