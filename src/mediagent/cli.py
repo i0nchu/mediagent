@@ -99,6 +99,13 @@ def build_parser() -> argparse.ArgumentParser:
     initialize.add_argument("--json", action="store_true", help="Emit complete machine-readable JSON.")
     initialize.set_defaults(handler=handle_init)
 
+    migrate = subcommands.add_parser("migrate", help="Inspect a V1 library or upgrade a consistent SQLite copy.")
+    migration_mode = migrate.add_mutually_exclusive_group(required=True)
+    migration_mode.add_argument("--output", type=Path, help="New database file, never an existing path.")
+    migration_mode.add_argument("--dry-run", action="store_true", help="Check the configured database read-only.")
+    migrate.add_argument("--json", action="store_true", help="Print machine-readable counts.")
+    migrate.set_defaults(handler=handle_migrate)
+
     add = subcommands.add_parser("add", help="Add a URL, local media file, or directory.")
     add.add_argument("input", help="URL, local media file, or directory to add.")
     add.add_argument("--overwrite", action="store_true", help="Replace an existing target file.")
@@ -362,6 +369,42 @@ def handle_tools_list(args: argparse.Namespace) -> int:
     else:
         for spec in specs:
             print(f"{spec['name']}\t{spec['description']}")
+    return EXIT_SUCCESS
+
+
+def handle_migrate(args: argparse.Namespace) -> int:
+    import sqlite3
+
+    from mediagent.core import db, work_migration
+
+    context = ToolContext.from_env(dry_run=args.dry_run, cwd=Path.cwd())
+    source = context.db_path or ((context.data_dir or Path.cwd() / "data") / "mediagent.sqlite3")
+    try:
+        report = work_migration.inspect(source)
+        if not args.dry_run:
+            work_migration.snapshot(source, args.output)
+            db.initialize_database(args.output, recovery_copy=False)
+            # Prebuild on the isolated copy so the first reader need not index the library.
+            from mediagent.server import work_catalog
+
+            work_catalog.refresh(args.output)
+            with db.connect(args.output) as connection:
+                work_migration.verify(connection)
+                for table in ("works", "work_members", "library_entries", "content_blobs"):
+                    report[table] = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                report["needs_review"] = connection.execute("SELECT COUNT(*) FROM works WHERE review").fetchone()[0]
+        report["dry_run"] = bool(args.dry_run)
+    except (ValueError, sqlite3.Error, OSError) as error:
+        return emit_tool_failure(
+            tool="migrate", code="migration_failed",
+            message=str(error) if isinstance(error, ValueError) else "Cannot read the database or create a verified copy.",
+            json_output=args.json, compact_human=True,
+        )
+    if args.json:
+        print_json(report)
+    else:
+        for key, value in report.items():
+            print(f"{key}: {value}")
     return EXIT_SUCCESS
 
 

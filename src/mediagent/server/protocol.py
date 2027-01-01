@@ -52,6 +52,39 @@ class LibraryQuery(BaseModel):
         return values
 
 
+class WorkQuery(BaseModel, extra="forbid", strict=True):
+    view: str = Field(default="works", max_length=16)
+    work_id: str | None = Field(default=None, max_length=128)
+    asset_id: str | None = Field(default=None, max_length=256)
+    query: str = Field(default="", max_length=512)
+    tag: str = Field(default="", max_length=128)
+    platform: str = Field(default="", max_length=128)
+    media_type: str = Field(default="", max_length=32)
+    state: str = Field(default="active", max_length=24)
+    sort: str = Field(default="newest", max_length=24)
+    cursor: str | None = Field(default=None, max_length=2048)
+    anchor_id: str | None = Field(default=None, max_length=128)
+    anchor_offset: int = Field(default=0, ge=0, le=2**63 - 1)
+    limit: int = Field(default=48, ge=1, le=200)
+
+
+class WorkTarget(BaseModel, extra="forbid", strict=True):
+    work_id: str = Field(min_length=1, max_length=128)
+    expected_revision: int = Field(ge=1, le=2**63 - 1)
+    scope: str = Field(max_length=16)
+    member_ids: list[str] = Field(default_factory=list, max_length=100)
+
+
+class WorkAction(BaseModel, extra="forbid", strict=True):
+    operation_id: str = Field(min_length=1, max_length=128)
+    action: str = Field(max_length=16)
+    targets: list[WorkTarget] = Field(default_factory=list, max_length=100)
+    add_tags: list[str] = Field(default_factory=list, max_length=100)
+    remove_tags: list[str] = Field(default_factory=list, max_length=100)
+    undo_id: str | None = Field(default=None, max_length=128)
+    dry_run: bool = False
+
+
 def accepts_gzip(request: Request) -> bool:
     for item in request.headers.get("accept-encoding", "").lower().split(","):
         coding, _, weight = item.partition(";")

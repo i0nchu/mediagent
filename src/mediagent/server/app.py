@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import logging
 import os
 import sqlite3
@@ -20,10 +21,10 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from mediagent import __version__
-from mediagent.core import assets, db, intake_jobs, providers, subscriptions
+from mediagent.core import assets, db, intake_jobs, providers, subscriptions, work_actions
 from mediagent.core.intake_policy import DownloadPolicy
 from mediagent.core.tooling import ToolContext
-from mediagent.server import asset_media, auth, protocol, public_api
+from mediagent.server import asset_media, auth, protocol, public_api, work_catalog
 from mediagent.server.catalog import AssetCatalog
 from mediagent.server.worker import BackgroundWorker
 from mediagent.tools.add_tools import validate_add_url
@@ -122,6 +123,7 @@ def create_app(
     data_dir.mkdir(parents=True, exist_ok=True)
     library_dir.mkdir(parents=True, exist_ok=True)
     db.initialize_database(db_path)
+    work_actions.recover(db_path, library_root=library_dir)
 
     active_cwd = cwd or Path.cwd()
     active_env = {
@@ -298,6 +300,7 @@ def create_app(
             "worker_running": worker.running,
             "auth_required": auth_config.enabled,
             "revision": revision,
+            "works_enabled": True,
             "jobs": public_api.health_counts(db_path)["jobs"],
         }, headers={"ETag": etag})
 
@@ -505,6 +508,62 @@ def create_app(
     def _library_response(request: Request, params: protocol.LibraryQuery) -> Response:
         page = catalog.page(**params.filters())
         return protocol.representation(request, page.body, page.gzip_body, page.etag)
+
+    @app.post("/api/works/query")
+    def list_works(params: protocol.WorkQuery, request: Request) -> Response:
+        try:
+            page = work_catalog.query_works(db_path, **params.model_dump())
+        except ValueError as exc:
+            code = str(exc)
+            if code == "stale_cursor":
+                raise HTTPException(409, detail={"code": code}) from None
+            raise HTTPException(400, detail={"code": "invalid_cursor" if code == "invalid_cursor" else "invalid_query"}) from None
+
+        headers = {"Cache-Control": "private, no-store", "Vary": "Accept-Encoding, Authorization, Cookie, X-API-Key"}
+        response = JSONResponse(page, headers=headers)
+        if len(response.body) >= 1024 and protocol.accepts_gzip(request):
+            headers["Content-Encoding"] = "gzip"
+            return Response(gzip.compress(response.body, compresslevel=1, mtime=0),
+                            headers=headers, media_type="application/json")
+        return response
+
+    @app.post("/api/works/actions")
+    async def change_works(payload: protocol.WorkAction) -> dict[str, Any]:
+        async with mutations:
+            try:
+                return await run_in_threadpool(
+                    work_actions.execute, db_path, library_root=library_dir, **payload.model_dump()
+                )
+            except ValueError as exc:
+                code = str(exc)
+                if code in {"revision_conflict", "scope_conflict", "needs_review", "operation_conflict",
+                            "operation_pending", "work_removed", "content_unavailable"}:
+                    raise HTTPException(409, detail={"code": code}) from None
+                if code == "not_found":
+                    raise HTTPException(404, detail={"code": code}) from None
+                raise HTTPException(400, detail={"code": "invalid_operation"}) from None
+            except OSError:
+                raise HTTPException(409, detail={"code": "content_unavailable"}) from None
+
+    def scoped_media(work_id: str, member_id: str) -> tuple[str, str]:
+        target = work_catalog.resolve_entry(db_path, work_id, member_id)
+        if not target:
+            raise HTTPException(404, detail={"code": "not_found"})
+        return target
+
+    @app.get("/api/works/{work_id}/members/{member_id}/thumbnail")
+    async def member_thumbnail(work_id: str, member_id: str, request: Request) -> Response:
+        aid, eid = await run_in_threadpool(scoped_media, work_id, member_id)
+        response = await api_asset_thumbnail(aid, request, eid)
+        # Decoding can outlive a removal even while a sibling keeps the same Entry active.
+        if await run_in_threadpool(scoped_media, work_id, member_id) != (aid, eid):
+            raise HTTPException(404, detail={"code": "not_found"})
+        return response
+
+    @app.get("/api/works/{work_id}/members/{member_id}/media")
+    def member_media(work_id: str, member_id: str, request: Request, download: bool = False) -> StreamingResponse:
+        aid, eid = scoped_media(work_id, member_id)
+        return api_asset_media(aid, request, eid, download)
 
     @app.get("/api/assets/{asset_id}/thumbnail")
     async def api_asset_thumbnail(

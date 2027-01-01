@@ -59,7 +59,7 @@ class ProtocolTests(unittest.TestCase):
 
     def test_status_and_search_follow_external_commits_and_favorites(self):
         status = self.client.get("/api/status")
-        self.assertEqual(set(status.json()), {"revision", "jobs", "worker_running", "auth_required"})
+        self.assertEqual(set(status.json()), {"revision", "jobs", "worker_running", "auth_required", "works_enabled"})
         headers = {"If-None-Match": status.headers["etag"]}
         self.assertEqual(self.client.get("/api/status", headers=headers).status_code, 304)
         self.assertEqual(self.client.get("/api/status", headers={**headers, "X-API-Key": ""}).status_code, 401)
