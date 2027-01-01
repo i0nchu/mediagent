@@ -10,11 +10,17 @@ def _resource(name: str) -> str:
     return files("mediagent.server").joinpath("ui", name).read_text(encoding="utf-8")
 
 
-_SCRIPT = "\n".join(_resource(f"{part}.js") for part in ("workspace", "library", "activity"))
+_SCRIPT = "\n".join(
+    _resource(f"{part}.js")
+    for part in ("workspace", "components", "pickers", "playback", "library", "activity")
+)
+_STYLES = "\n".join(
+    _resource(f"{part}.css") for part in ("workspace", "components", "pickers", "playback")
+)
 SCRIPT_HASH = b64encode(sha256(_SCRIPT.encode()).digest()).decode("ascii")
 WEBUI_HTML = (
     _resource("index.html")
-    .replace("/* styles */", _resource("workspace.css"))
+    .replace("/* styles */", _STYLES)
     .replace("/* scripts */", _SCRIPT)
 )
 

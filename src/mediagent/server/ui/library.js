@@ -10,6 +10,7 @@ function endSelection() {
   state.anchor = null;
   state.selecting = false;
   state.selected.clear();
+  clearFieldError($("#batch input"));
   $("#batch input").value = "";
   syncSelection();
 }
@@ -53,6 +54,7 @@ async function loadLibrary(signal) {
     select.replaceChildren(new Option("全部來源",""));
     for (const s of sources) select.add(new Option(s === "local" ? "本機" : s,s));
     select.value = state.origin;
+    syncPickers();
     for (const b of $$("#asset-type-seg button")) {
       const kind = b.dataset.value;
       b.hidden = kind && kind !== "liked" && state.kind !== kind && !data.facets.media_types.includes(kind);
@@ -76,6 +78,7 @@ function syncSelection(tile) {
   $("#selected").textContent = `已選 ${count} 筆`;
   $("#choose-all").textContent = count === state.items.length ? "全部取消" : "全選本頁";
   $("#batch-tags").hidden = removed();
+  $("#batch input").disabled = removed();
   $("#batch-tags button").disabled = !count;
   const action = $("#batch-change");
   action.disabled = !count;
@@ -129,6 +132,7 @@ function paintTile(tile,item,index) {
   const heart = tile.querySelector(".like");
   if (heart) {
     heart.setAttribute("aria-pressed",String(liked(item)));
+    heart.dataset.tip = liked(item) ? "取消收藏" : "加入收藏";
     heart.setAttribute("aria-label",`收藏 ${item.filename}`);
   }
 }
@@ -260,6 +264,7 @@ async function batch(action,items,tag) {
   } finally { changing = false; $("#batch").inert = false; }
 }
 function disposePlayer() {
+  disposePlayback();
   clearSwipe();
   const playing = $("#player :is(video,audio)");
   if (playing) {
@@ -282,31 +287,35 @@ function showItem(index) {
   disposePlayer();
   if (removed()) player.textContent = "還原後即可預覽";
   else if (a.preview_kind === "image") player.innerHTML = `<img alt="${esc(a.filename)}" src="${url}">`;
-  else if (a.preview_kind === "video") player.innerHTML = `<video controls playsinline src="${url}"></video>`;
-  else if (a.preview_kind === "audio") player.innerHTML = `<audio controls src="${url}"></audio>`;
+  else if (a.preview_kind === "video") player.innerHTML = `<video playsinline src="${url}"></video>`;
+  else if (a.preview_kind === "audio") player.innerHTML = `<audio src="${url}"></audio>`;
   else if (a.preview_kind === "comic" && a.thumbnail_url) player.innerHTML = `<img alt="漫畫封面" src="${esc(a.thumbnail_url)}">`;
   else player.textContent = "此格式請下載後開啟";
   const media = player.firstElementChild;
   if (media) media.onerror = () => {
     if (player.firstElementChild !== media) return;
+    disposePlayback();
     clearSwipe();
     $("#zoom").hidden = true;
     player.textContent = "無法預覽，請確認原檔是否存在。";
   };
+  if (media?.matches("audio,video")) mountPlayback(media);
   $("#position").textContent = `${state.page * pageSize + index + 1} / ${state.total}`;
   $("#prev").disabled = state.page === 0 && index === 0;
   $("#next").disabled = state.page * pageSize + index + 1 >= state.total;
   $("#file-title").textContent = a.filename;
   $("#metadata").innerHTML = `<div>${kinds[a.media_type]} · ${bytes(a.size_bytes)} · ${esc(a.platform === "local" ? "本機" : a.platform)}</div>
     <div>加入於 ${date(a.created_at)}</div>${a.author_name ? `<div>作者　${esc(a.author_name)}</div>` : ""}
-    ${a.source_url ? `<a href="${esc(a.source_url)}" target="_blank" rel="noreferrer">開啟原始連結 ↗</a>` : ""}
+    ${a.source_url ? `<a href="${esc(a.source_url)}" target="_blank" rel="noreferrer">開啟原始連結 ${icon("external")}</a>` : ""}
     ${a.sibling_count > 1 ? `<div>此組共 ${a.sibling_count} 個檔案，共用標籤。</div>` : ""}`;
+  clearFieldError($("#tag-form input"));
   $("#tag-form input").value = "";
   $("#tag-form").hidden = removed();
   paintTags(a);
   $("#file-actions").innerHTML = removed() ? `<button class="primary">${icon("restore")}還原</button>` :
     `<a class="btn primary" href="${url}${url.includes("?") ? "&" : "?"}download=1">${icon("download")}下載原檔</a>
      <button class="danger">${icon("trash")}移除</button>`;
+  hideHint();
   if (!preview.open) preview.showModal();
   $(".details").scrollTop = 0;
 }
@@ -314,6 +323,7 @@ const editing = new Set();
 function paintTags(a) {
   $("#love").hidden = removed();
   $("#love").setAttribute("aria-pressed",String(liked(a)));
+  $("#love").dataset.tip = (liked(a) ? "取消收藏" : "加入收藏") + " (F)";
   $("#tags").innerHTML = a.tags.filter(t => t !== favorite && !/^(source|type):/i.test(t))
     .map(t => removed() ? `<span class="pill">${esc(t)}</span>` :
       `<button data-tag="${esc(t)}" aria-label="移除標籤 ${esc(t)}">${esc(t)} ${icon("close")}</button>`).join("") || "<small>尚無標籤</small>";
@@ -362,6 +372,7 @@ function zoom(on) {
   $("#player").classList.toggle("zoomed",on);
   $("#zoom").setAttribute("aria-pressed",String(on));
   $("#zoom").setAttribute("aria-label",on ? "符合視窗" : "放大圖片");
+  $("#zoom").innerHTML = icon(on ? "zoomOut" : "zoom");
   const el = $("#player");
   el.scrollTo(on ? (el.scrollWidth - el.clientWidth) / 2 : 0, on ? (el.scrollHeight - el.clientHeight) / 2 : 0);
 }

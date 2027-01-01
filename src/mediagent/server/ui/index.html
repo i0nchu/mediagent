@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#ffffff">
   <title>Mediagent · 媒體庫</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 36'%3E%3Cg fill='none' stroke-width='8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 28 14 7 23 28' stroke='%23194afb'/%3E%3Cpath d='M17 28 26 7 35 28' stroke='%237799ff'/%3E%3C/g%3E%3C/svg%3E">
   <style>/* styles */</style>
 </head>
 <body>
@@ -20,7 +20,7 @@
         </svg>
         <span>Mediagent</span>
       </a>
-      <button id="rail" class="icon" data-icon="rail" aria-label="精簡側欄" title="精簡側欄" aria-pressed="false"></button>
+      <button id="rail" class="icon" data-icon="rail" aria-label="精簡側欄" data-tip="精簡側欄" aria-pressed="false"></button>
     </div>
     <nav aria-label="工作區">
       <a href="#library" data-icon="photos"><span>媒體庫</span></a>
@@ -30,8 +30,8 @@
       <a href="#providers" data-icon="plug"><span>來源模組</span></a>
     </nav>
     <div class="utilities">
-      <button class="icon" data-icon="hide" id="hide" aria-label="隱藏內容" title="隱藏內容 (P)"><span>隱藏內容</span><kbd>P</kbd></button>
-      <button class="icon" data-icon="gear" data-open="setup" aria-label="快速設定" title="快速設定"><span>快速設定</span></button>
+      <button class="icon" data-icon="hide" id="hide" aria-label="隱藏內容" data-tip="隱藏內容 (P)"><span>隱藏內容</span><kbd>P</kbd></button>
+      <button class="icon" data-icon="gear" data-open="setup" aria-label="快速設定" data-tip="快速設定"><span>快速設定</span></button>
       <div class="service" role="status"><i id="dot"></i><span id="worker">連線中</span></div>
     </div>
   </header>
@@ -42,9 +42,10 @@
         <span data-icon="search"></span>
         <input type="search" id="query" aria-label="搜尋媒體庫" placeholder="搜尋媒體" maxlength="512" autocomplete="off" autocorrect="off" autocapitalize="none" enterkeyhint="search" spellcheck="false">
         <kbd>/</kbd>
+        <button type="button" class="icon" data-icon="close" id="clear-query" aria-label="清除搜尋"></button>
         <button type="button" class="icon" data-icon="close" id="close-search" aria-label="關閉搜尋"></button>
       </form>
-      <button class="primary" data-icon="plus" data-open="add" title="新增下載 (N)" id="new-job" aria-label="新增下載"><span>新增下載</span></button>
+      <button class="primary" data-icon="plus" data-open="add" data-tip="新增下載 (N)" id="new-job" aria-label="新增下載"><span>新增下載</span></button>
       <button class="secondary" data-open="subscribe" data-icon="plus" id="new-sub" aria-label="新增訂閱" hidden><span>新增訂閱</span></button>
       <div class="toolbar">
         <div id="asset-type-seg" class="tabs" role="group" aria-label="媒體類型">
@@ -58,12 +59,12 @@
         </div>
         <div id="tools" class="actions">
           <button class="icon" data-icon="search" id="find" aria-label="搜尋" aria-expanded="false" aria-controls="search"></button>
-          <button class="icon" id="multi" title="多選" data-icon="select" aria-label="多選" aria-pressed="false"><span>多選</span></button>
-          <button class="icon" data-icon="tune" id="filter" title="篩選與排序" aria-label="篩選與排序" popovertarget="filters"><span>篩選</span></button>
+          <button class="icon" id="multi" data-tip="多選" data-icon="select" aria-label="多選" aria-pressed="false"><span>多選</span></button>
+          <button class="icon" data-icon="tune" id="filter" data-tip="篩選與排序" aria-label="篩選與排序" popovertarget="filters"><span>篩選</span></button>
           <div id="views" class="segment" role="group" aria-label="顯示方式">
-            <button data-layout="grid" data-icon="grid" title="網格" aria-label="網格"></button>
-            <button data-layout="compact" data-icon="compact" title="緊密" aria-label="緊密"></button>
-            <button data-layout="list" data-icon="list" title="清單" aria-label="清單"></button>
+            <button data-layout="grid" data-icon="grid" data-tip="網格" aria-label="網格"></button>
+            <button data-layout="compact" data-icon="compact" data-tip="緊密" aria-label="緊密"></button>
+            <button data-layout="list" data-icon="list" data-tip="清單" aria-label="清單"></button>
           </div>
           <div id="filters" popover>
             <label>排序方式
@@ -78,7 +79,7 @@
               <button data-layout="compact" data-icon="compact">緊密</button>
               <button data-layout="list" data-icon="list">清單</button>
             </div>
-            <button data-reset>重設篩選</button>
+            <button data-reset data-icon="restore">重設篩選</button>
           </div>
         </div>
       </div>
@@ -90,7 +91,7 @@
       <form id="batch" hidden>
         <span id="selected" aria-live="polite"></span>
         <button type="button" id="choose-all">全選本頁</button>
-        <label id="batch-tags"><input autocomplete="off" enterkeyhint="done" placeholder="輸入標籤" aria-label="批次標籤" maxlength="80"><button data-icon="tag">加標籤</button></label>
+        <div id="batch-tags"><input autocomplete="off" enterkeyhint="done" placeholder="輸入標籤" aria-label="批次標籤" maxlength="80" required><button data-icon="tag">加標籤</button></div>
         <button type="button" id="batch-change"></button>
         <button type="button" id="clear" class="icon" aria-label="取消多選" data-icon="close"></button>
       </form>
@@ -103,25 +104,26 @@
     <div id="loading" role="status" aria-label="讀取中" hidden></div>
   </main>
   <dialog id="curtain" aria-labelledby="curtain-title">
+    <div class="shield-mark" data-icon="hide"></div>
     <h2 id="curtain-title">內容已隱藏</h2>
     <button class="primary" data-close>顯示內容 <kbd>P</kbd></button>
   </dialog>
   <dialog id="add" aria-labelledby="add-title">
     <form id="add-form">
-      <h2 id="add-title">新增下載</h2>
-      <label>媒體或貼文網址
-        <textarea name="urls" inputmode="url" autocorrect="off" autocapitalize="none" autocomplete="off" spellcheck="false" autofocus required rows="5" placeholder="每行一個網址"></textarea>
+      <h2 id="add-title" data-icon="download">新增下載</h2>
+      <label><span class="field-title">媒體或貼文網址 <small id="url-count" aria-hidden="true">0 / 100</small></span>
+        <textarea name="urls" inputmode="url" autocorrect="off" autocapitalize="none" autocomplete="off" spellcheck="false" autofocus required rows="5" aria-describedby="url-help" placeholder="每行一個網址"></textarea>
       </label>
-      <small>建議使用公開的 HTTPS 網址，單次最多 100 筆。重複網址只會加入一次。</small>
+      <small id="url-help">建議使用公開的 HTTPS 網址，單次最多 100 筆。重複網址只會加入一次。</small>
       <div class="actions"><button type="button" data-close>取消</button><button class="primary" data-icon="download">加入佇列</button></div>
     </form>
   </dialog>
   <dialog id="subscribe" aria-labelledby="subscribe-title">
     <form id="subscribe-form">
-      <h2 id="subscribe-title">新增訂閱</h2>
+      <h2 id="subscribe-title" data-icon="rss">新增訂閱</h2>
       <label>追蹤內容<select name="source" id="source" required></select></label>
       <label id="target-label"><span></span><input name="target" autocorrect="off" autocapitalize="none" autocomplete="off"></label>
-      <label>同步間隔<select name="interval">
+      <label>同步間隔<select id="interval" name="interval">
         <option value="1800">每 30 分鐘</option><option value="3600" selected>每小時</option>
         <option value="21600">每 6 小時</option><option value="86400">每天</option>
       </select></label>
@@ -130,42 +132,48 @@
   </dialog>
   <dialog id="setup" aria-labelledby="setup-title">
     <form id="setup-form">
-      <h2 id="setup-title">快速設定</h2>
+      <h2 id="setup-title" data-icon="gear">快速設定</h2>
       <div class="actions"><span id="status" role="status">連線中</span>
         <button type="button" id="theme" data-icon="sun">切換外觀</button></div>
-      <label class="inline"><input type="checkbox" id="shield">切換到其他分頁時隱藏內容</label>
-      <details><summary>儲存空間</summary><div id="storage"></div></details>
+      <label class="inline" data-icon="hide">切換到其他分頁時隱藏內容<input type="checkbox" role="switch" id="shield"></label>
+      <details><summary data-icon="drive">儲存空間<span data-icon="chevron"></span></summary><div id="storage"></div></details>
       <h3>啟用來源</h3><div id="choices"></div>
       <small>帳號憑證請在伺服器的環境設定或工作階段檔案中管理。</small>
-      <div class="actions"><button type="button" id="logout" hidden>登出</button><button type="button" data-close>取消</button><button class="primary">儲存設定</button></div>
+      <div class="actions"><button type="button" id="logout" data-icon="logout" hidden>登出</button><button type="button" data-close>取消</button><button class="primary">儲存設定</button></div>
     </form>
   </dialog>
   <dialog id="login" aria-labelledby="login-title">
     <form id="login-form">
-      <h2 id="login-title">登入 Mediagent</h2>
+      <h2 id="login-title" data-icon="lock">登入 Mediagent</h2>
       <input type="text" autocomplete="username" value="Mediagent" hidden>
-      <label>伺服器存取權杖<input name="token" type="password" autocomplete="current-password" required autofocus></label>
+      <div class="password">
+        <label for="token">伺服器存取權杖</label>
+        <div class="secret-field">
+          <input id="token" name="token" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" required autofocus>
+          <button class="icon" type="button" data-icon="eye" id="reveal" aria-label="顯示權杖"></button>
+        </div>
+      </div>
       <button class="primary">登入</button>
     </form>
   </dialog>
   <dialog id="confirm" aria-labelledby="confirm-title">
     <form method="dialog">
-      <h2 id="confirm-title"></h2><p></p>
+      <h2 data-icon="warning"><span id="confirm-title"></span></h2><p></p>
       <div class="actions"><button value="cancel" autofocus>取消</button><button class="danger" value="ok"></button></div>
     </form>
   </dialog>
   <dialog id="asset-lightbox" aria-labelledby="file-title">
     <div class="preview">
       <div id="player"></div>
-      <button id="zoom" class="icon" data-icon="zoom" aria-label="放大圖片" title="切換縮放 (Z)" aria-pressed="false"></button>
-      <button id="prev" class="icon" data-icon="left" aria-label="上一筆"></button>
-      <button id="next" class="icon" data-icon="right" aria-label="下一筆"></button>
+      <button id="zoom" class="icon" data-icon="zoom" aria-label="放大圖片" data-tip="切換縮放 (Z)" aria-pressed="false"></button>
+      <button id="prev" data-tip="上一筆 (←)" class="icon" data-icon="left" aria-label="上一筆"></button>
+      <button id="next" data-tip="下一筆 (→)" class="icon" data-icon="right" aria-label="下一筆"></button>
     </div>
     <div class="details">
       <div class="preview-tools">
         <small id="position"></small>
-        <button class="icon" id="love" data-icon="heart" title="收藏 (F)" aria-label="收藏"></button>
-        <button class="icon" data-close data-icon="close" aria-label="關閉" autofocus></button>
+        <button class="icon" id="love" data-icon="heart" data-tip="收藏 (F)" aria-label="收藏"></button>
+        <button class="icon" data-close data-icon="close" aria-label="關閉" data-tip="關閉 (Esc)" autofocus></button>
       </div>
       <h2 id="file-title"></h2>
       <div id="metadata"></div>
@@ -174,6 +182,7 @@
       <div id="file-actions" class="actions"></div>
     </div>
   </dialog>
+  <div id="hint" popover="manual" role="tooltip"></div>
   <div id="toast" role="status" hidden></div>
   <script>/* scripts */</script>
 </body>

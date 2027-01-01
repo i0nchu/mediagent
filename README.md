@@ -24,6 +24,8 @@ on loopback unless you set `MEDIAGENT_API_TOKEN` and provide a secure connection
 Use a single server process per database.
 
 - **新增下載** accepts up to 100 public media or post URLs, one per line.
+  The counter excludes blank lines and duplicates. Correct invalid entries
+  in place without losing the rest of the list.
   Use **下載佇列** to retry a failed job or open the collected files.
   Cancelling prevents retries and late job updates. A transfer already in
   progress may still finish writing media.
@@ -32,12 +34,18 @@ Use a single server process per database.
   to change the source and sort order. On desktop, switch between grid,
   compact and list views in the toolbar and collapse the sidebar for more space.
   On phones, tap the magnifier to search and find the layouts under **篩選**.
+  In sort, source and subscription menus, use the arrow keys to highlight
+  an option, Enter to apply it, or Escape to close without changing the value.
   Use the arrow keys to move between items. In the preview, swipe or press
   Left/Right to browse, `Z` to zoom an image, `F` to toggle **收藏**,
   and Escape to close. Favorites use the shared asset tag `收藏`.
+  Focus the playback timeline and press Left/Right to seek five seconds.
+  Audio and video share volume and speed controls. Video offers fullscreen
+  and picture-in-picture when the browser supports them.
 - **多選** applies to the current page. Shift-click selects a range.
   Changing pages or filters clears selection. After removing files, choose
-  **復原** in the confirmation message to undo the change.
+  **復原** in the confirmation message to undo the change. Its timer pauses
+  when you focus or hover over the message, open a dialog or switch tabs.
 - **已移除** supports bulk restore. Removing a file leaves its siblings
   intact. Comics are managed as a whole. Tags apply to the entire asset.
 - **追蹤訂閱** supports Instagram accounts and saved posts with an authorized

@@ -6,12 +6,20 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => (
   {"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[ch]
 ));
 const paths = {
+  eye:"M2 12c4-9 16-9 20 0-4 9-16 9-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  drive:"M3 13 5.3 5.5Q5.7 4 7.2 4h9.6q1.5 0 1.9 1.5L21 13M5 12h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Zm2 4h.1m3 0h.1",
+  chevron:"m6 9 6 6 6-6",
+  success:"M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0ZM8 12l3 3 5-6",
+  warning:"M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0ZM12 7.5V13m0 3.5v-.1",
+  lock:"M7 10V7a5 5 0 0 1 10 0v3M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Zm6 4v3",
+  external:"M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M15 3h6v6m0-6-10 10",
   rail:"M5 3.5h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2ZM9 4v16",
   photos:"M3 16V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 15l6-6 6 6 3-3 3 3M15 8h.1M7 21h10",
   heart:"M12 21C10 19 2 14 2 8a5.5 5.5 0 0 1 10-3 5.5 5.5 0 0 1 10 3c0 6-8 11-10 13Z",
   tune:"M3 7h9m4 0h5M3 17h4m4 0h10M16 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M11 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0",
   gear:"M9 4l.6-2h4.8l.6 2 2.2 1.3 2.2-.3 2.4 4.1-1.6 1.6v2.6l1.6 1.6-2.4 4.1-2.2-.3L15 20l-.6 2H9.6L9 20l-2.2-1.3-2.2.3-2.4-4.1 1.6-1.6v-2.6L2.2 9.1 4.6 5l2.2.3ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
   hide:"M3 3l18 18M9 5.5Q17 3 22 12l-3 4M6 7q-3 2-4 5 5 9 14 6M9 9a4 4 0 0 0 6 6",
+  zoomOut:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6M7 10h6",
   zoom:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6M7 10h6m-3-3v6",
   compact:"M3 3h3v3H3zM10.5 3h3v3h-3zM18 3h3v3h-3zM3 10.5h3v3H3zM10.5 10.5h3v3h-3zM18 10.5h3v3h-3zM3 18h3v3H3zM10.5 18h3v3h-3zM18 18h3v3h-3z",
   sun:"M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4",
@@ -26,12 +34,12 @@ const paths = {
   plus:"M12 4v16M4 12h16", close:"M5 5l14 14M5 19 19 5",
   left:"M15 5l-7 7 7 7", right:"M9 5l7 7-7 7",
   search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
-  check:"M4 12l5 5 11-11", select:"M4 4h16v16H4z M8 12l3 3 5-6",
+  check:"M4 12l5 5 11-11", select:"M7 3.5h10A3.5 3.5 0 0 1 20.5 7v10a3.5 3.5 0 0 1-3.5 3.5H7A3.5 3.5 0 0 1 3.5 17V7A3.5 3.5 0 0 1 7 3.5Zm1 8.5 3 3 5-6",
   tag:"M4 4h9l8 8-9 9-8-8zM8 8h.5v.5H8z",
   logout:"M10 3H4v18h6m-1-9h12m-5-5 5 5-5 5",
   restore:"M4 5v6h6M4 11a8 8 0 1 1 1 6",
-  image:"M3 4h18v16H3z M3 16l6-6 5 5 3-3 4 4 M16 8h.5",
-  video:"M4 4h16v16H4z M10 8l6 4-6 4z",
+  image:"M6 3.5h12a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3ZM3 16l6-6 5 5 3-3 4 4 M16 8h.5",
+  video:"M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm5 4 6 4-6 4z",
   audio:"M9 17V5l11-2v12M9 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0m11-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
   comic:"M4 4h6l2 2 2-2h6v15h-6l-2 2-2-2H4zM12 6v15",
   other:"M5 3h9l5 5v13H5zM14 3v6h5",
@@ -61,19 +69,6 @@ function empty(title, copy, buttons = "") {
   return `<div class="empty">${icon(glyph)}<h2>${esc(title)}</h2>
     <p>${esc(copy)}</p><div class="actions">${buttons}</div></div>`;
 }
-function toast(message, undo, label = "復原") {
-  const el = $("#toast");
-  clearTimeout(toast.timer);
-  el.textContent = message;
-  el.hidden = false;
-  if (undo) {
-    const button = document.createElement("button");
-    button.textContent = label;
-    button.onclick = () => run(async () => { el.hidden = true; await undo(); });
-    el.append(button);
-  }
-  toast.timer = setTimeout(() => { el.hidden = true; }, undo ? 8500 : 3500);
-}
 function report(error) {
   if (error.name === "AbortError") return;
   if (curtain.open) {
@@ -85,6 +80,11 @@ function report(error) {
   const modal = dialog();
   const msg = error.message || "操作失敗，請再試一次。";
   if (modal) {
+    const field = {add:"textarea",subscribe:"#target-label input",login:"#token"}[modal.id];
+    if (field && ["invalid_url","invalid_input","invalid_target","invalid_token"].includes(error.code)) {
+      const input = modal.querySelector(field);
+      if (input.getClientRects().length) return fieldError(input,msg);
+    }
     let alert = modal.querySelector(".error");
     if (!alert) {
       alert = document.createElement("div");
@@ -93,20 +93,28 @@ function report(error) {
       (modal.querySelector(".details") || modal.querySelector("form") || modal).prepend(alert);
     }
     alert.textContent = msg;
+    alert.insertAdjacentHTML("afterbegin",icon("warning"));
     alert.scrollIntoView({block:"nearest"});
   } else {
     $("#notice").textContent = msg;
+    $("#notice").insertAdjacentHTML("afterbegin",icon("warning"));
     $("#notice").insertAdjacentHTML("beforeend", '<button data-refresh>重新整理</button>');
     $("#notice").hidden = false;
   }
 }
 async function run(fn, button) {
-  if (button?.disabled) return;
-  if (button) { button.disabled = true; button.setAttribute("aria-busy","true"); }
+  if (button?.disabled || button?.hasAttribute("aria-busy")) return;
+  // Keep focus on the invoker while loading so the dialog can restore it on close.
+  button?.setAttribute("aria-busy","true");
+  button?.setAttribute("aria-disabled","true");
   try { await fn(); } catch (error) { report(error); }
-  finally { if (button) { button.disabled = false; button.removeAttribute("aria-busy"); } }
+  finally {
+    button?.removeAttribute("aria-disabled");
+    button?.removeAttribute("aria-busy");
+  }
 }
 function ask(title, message, action) {
+  hideHint();
   const modal = $("#confirm");
   $("#confirm-title").textContent = title;
   $("#confirm p").textContent = message;
@@ -152,7 +160,9 @@ async function api(url, method = "GET", body, signal) {
   if (!res.ok || !data) {
     const detail = data?.detail;
     const message = errors[detail?.code] || detail?.message || (res.status === 422 ? "請檢查欄位內容。" : "服務回應異常（" + res.status + "）");
-    throw new Error(Number.isInteger(detail?.index) ? "第 " + detail.index + " 筆網址有誤。" + message : message);
+    const error = new Error(Number.isInteger(detail?.index) ? "第 " + detail.index + " 筆網址有誤。" + message : message);
+    error.code = detail?.code;
+    throw error;
   }
   const etag = res.headers.get("ETag");
   if (etag && method === "GET") {
@@ -164,6 +174,10 @@ async function api(url, method = "GET", body, signal) {
 }
 function lock() {
   if ($("#login").open) return;
+  hideHint();
+  closePickers();
+  disposePlayer();
+  maskToken();
   state.authenticated = false;
   session++;
   revision++;
@@ -182,7 +196,8 @@ function lock() {
   for (const name of ["assets","rows","metadata","storage","tags","choices","player","total","filter-note","file-title","file-actions","confirm-title","confirm p","toast","notice","asset-platform-filter","source","pages","pending","position","job-filters"]) {
     $("#" + name).replaceChildren();
   }
-  $("#toast").hidden = $("#notice").hidden = $("#loading").hidden = true;
+  dismissToast();
+  $("#notice").hidden = $("#loading").hidden = true;
   $("#login").showModal();
 }
 async function health() {
@@ -195,7 +210,7 @@ async function health() {
   const status = h.worker_running ? "背景服務運作中" : "背景服務已停止";
   if ($("#status").textContent !== status) $("#status").textContent = status;
   if ($("#worker").textContent !== status) $("#worker").textContent = status;
-  $("[data-open=setup]").title = "快速設定 · " + status;
+  $("[data-open=setup]").dataset.tip = "快速設定 · " + status;
   const count = h.jobs.pending + h.jobs.running;
   $("#pending").textContent = count;
   $("#pending").hidden = !count;
@@ -208,6 +223,7 @@ function clearFilters() {
   showSearch(false);
   $("#sort").value = "newest";
   $("#asset-platform-filter").value = "";
+  syncPickers();
   endSelection();
 }
 async function navigate(view, {query = "", exact = ""} = {}) {
@@ -307,9 +323,9 @@ arrangeHeader();
 $("#rail").onclick = () => {
   const collapsed = document.body.classList.toggle("collapsed");
   $("#rail").setAttribute("aria-pressed",String(collapsed));
-  $("#rail").title = collapsed ? "展開側欄" : "精簡側欄";
+  $("#rail").dataset.tip = collapsed ? "展開側欄" : "精簡側欄";
 };
-for (const link of $$("nav a")) link.title = link.querySelector("span").textContent;
+for (const link of $$("nav a")) link.dataset.tip = link.querySelector("span").textContent;
 function showSearch(expanded) {
   $("#find").setAttribute("aria-expanded",String(expanded));
   if (expanded) $("#query").select();
@@ -318,6 +334,11 @@ $("#find").onclick = () => {
   if ($("#find").getAttribute("aria-expanded") === "true") $("#close-search").click();
   else showSearch(true);
 };
+$("#clear-query").onclick = () => {
+  $("#query").value = "";
+  search();
+  $("#query").focus();
+};
 $("#close-search").onclick = () => {
   $("#query").value = "";
   showSearch(false);
@@ -325,7 +346,11 @@ $("#close-search").onclick = () => {
   $("#find").focus();
 };
 $("#query").onkeydown = e => {
-  if (e.key === "Escape" && !e.isComposing && !e.target.value && narrow.matches) $("#close-search").click();
+  if (e.key !== "Escape" || e.isComposing) return;
+  if (e.target.value) {
+    e.preventDefault();
+    $("#clear-query").click();
+  } else if (narrow.matches) $("#close-search").click();
 };
 $("#search").onsubmit = e => { e.preventDefault(); search(); if (narrow.matches) $("#query").blur(); };
 $("#query").oninput = e => {
@@ -339,7 +364,9 @@ $("#query").oncompositionend = () => {
 const curtain = $("#curtain");
 function conceal() {
   if (curtain.open || !state.authenticated) return;
-  for (const media of $$("audio,video")) media.pause();
+  hideHint();
+  closePickers();
+  concealPlayback();
   $("#filters").hidePopover?.();
   curtain.showModal();
   document.title = "Mediagent";
@@ -376,8 +403,10 @@ document.addEventListener("keydown", event => {
     showSearch(true);
     return;
   }
-  if (event.ctrlKey || event.metaKey || event.target.matches("input, textarea, select")) return;
+  if (event.ctrlKey || event.metaKey || event.target.matches("input:not([type=range],[type=checkbox]), textarea, select")) return;
   if (key === "p" && !event.repeat) return curtain.open ? curtain.close() : conceal();
+  if (event.target.closest('[role="combobox"]')) return;
+  if (event.target.matches("input[type=range]") && key.startsWith("arrow")) return;
   if (!dialog()) {
     if (key === "n") run(() => openDialog("add"));
     if (key === "/" && libraryView()) { event.preventDefault(); showSearch(true); }

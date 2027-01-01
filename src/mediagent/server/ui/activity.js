@@ -14,7 +14,7 @@ function jobRow(j) {
     `<button data-result="${esc(id)}">查看媒體${j.asset_ids.length > 1 ? " " + (i+1) : ""}</button>`).join("");
   return `<div class="row">
     <span class="pill ${esc(status)}">${jobStates[status] || "未知"}</span>
-    <div class="caption"><b class="name" title="${esc(j.input_url)}">${esc(j.input_url)}</b>
+    <div class="caption"><b class="name" data-tip="${esc(j.input_url)}">${esc(j.input_url)}</b>
       <span class="sub">${esc(detail.join(" · "))}</span></div>
     <div class="actions">${links}
     ${["failed","cancelled"].includes(status) ? `<button data-job="retry" data-id="${esc(j.id)}">重試</button>` : ""}
@@ -137,8 +137,12 @@ async function openDialog(id) {
   const modal = $("#" + id);
   if (id === "setup") {
     const [{setup:status}, {providers}] = await Promise.all([api("/api/health"),api("/api/providers")]);
-    $("#storage").innerHTML = ["data_dir","library_dir"].map((key,index) =>
-      `<div>${index ? "媒體庫" : "資料庫"} · ${status[key+"_writable"] ? "可寫入" : "無法寫入"}</div><small>${esc(status[key])}</small>`).join("");
+    $("#storage").innerHTML = ["data_dir","library_dir"].map((key,index) => {
+      const ready = status[key+"_writable"];
+      return `<div><b>${index ? "媒體庫" : "資料庫"}</b>
+        <span class="${ready ? "ready" : "blocked"}">${icon(ready ? "check" : "warning")}${ready ? "可寫入" : "無法寫入"}</span>
+        <small>${esc(status[key])}</small></div>`;
+    }).join("");
     $("#choices").innerHTML = providers.map(p =>
       `<label><input name="enabled" type="checkbox" value="${esc(p.provider_id)}" ${p.enabled ? "checked" : ""}>${esc(p.display_name)}</label>`).join("");
   }
@@ -156,7 +160,9 @@ async function openDialog(id) {
     if (!select.options.length) throw new Error("請先到「來源模組」啟用 Instagram 或 JMComic 並安裝所需套件。");
     updateTarget();
   }
-  if (state.authenticated && !curtain.open) {
+  if (state.authenticated && !curtain.open && !dialog()) {
+    syncPickers();
+    hideHint();
     modal.showModal();
     modal.querySelector("[autofocus]")?.focus();
   }
@@ -166,6 +172,7 @@ function updateTarget() {
   const input = $("#target-label input");
   $("#target-label").hidden = kind === "favorites";
   input.required = kind !== "favorites";
+  clearFieldError(input);
   input.value = "";
   $("#target-label span").textContent = kind === "account" ? "帳號名稱或個人檔案網址" : "作品編號或網址";
 }
@@ -178,7 +185,7 @@ function onSubmit(selector,fn) {
   };
 }
 onSubmit("#add-form",async (values,form) => {
-  const urls = [...new Set(values.get("urls").split(/\r?\n/).map(x => x.trim()).filter(Boolean))];
+  const urls = downloadURLs(values.get("urls"));
   if (!urls.length || urls.length > 100) throw new Error("請輸入 1 到 100 筆網址。");
   const {count} = await api("/api/jobs","POST",{urls});
   form.reset();
@@ -202,6 +209,7 @@ onSubmit("#setup-form",async values => {
   if (state.view === "providers") await refresh();
 });
 onSubmit("#login-form",async (values,form) => {
+  maskToken();
   await api("/api/auth/session","POST",{token:values.get("token").trim()});
   form.reset();
   $("#login").close();
@@ -266,7 +274,7 @@ async function poll() {
   } catch {
     failures = Math.min(4,failures+1);
     $("#dot").classList.remove("ok");
-    $("#worker").textContent = $("#status").textContent = $("[data-open=setup]").title = "連線中斷，正在重試";
+    $("#worker").textContent = $("#status").textContent = $("[data-open=setup]").dataset.tip = "連線中斷，正在重試";
   } finally {
     polling = false;
     schedule(failures ? 3000 * 2**failures : $("#pending").hidden ? 12000 : 2500);
@@ -278,5 +286,6 @@ document.addEventListener("visibilitychange",() => {
 });
 window.addEventListener("online",() => schedule(0));
 window.addEventListener("pageshow",e => { if (e.persisted) schedule(0); });
+initPickers();
 run(start);
 schedule(5000);

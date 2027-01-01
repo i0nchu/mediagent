@@ -105,6 +105,25 @@ class WebUITests(unittest.TestCase):
         self.assertNotIn("maximum-scale=", html)
         self.assertIn("prefers-reduced-motion:reduce", html)
 
+    def test_component_bundle_keeps_form_semantics_without_native_control_chrome(self) -> None:
+        from mediagent.server.webui import render_webui_html
+
+        page = render_webui_html()
+        markup, script = page.split("</style>")[-1].split("<script>")
+        self.assertNotRegex(markup, r'\stitle="')
+        self.assertNotRegex(script, r"<(?:audio|video)\b[^>]*\bcontrols\b")
+        self.assertIn('role="tooltip"', markup)
+        self.assertIn('role="switch" id="shield"', markup)
+        self.assertIn('type="password" autocomplete="current-password"', markup)
+        self.assertEqual(
+            re.findall(r'<select\b[^>]*\bid="([\w-]+)"', markup),
+            ["sort", "asset-platform-filter", "source", "interval"],
+        )
+        for field in ("source", "interval"):
+            self.assertRegex(markup, rf'<select\b[^>]*name="{field}"')
+        for label in ("播放進度", "音量"):
+            self.assertRegex(script, rf'<input type="range"[^>]*aria-label="{label}"')
+
     def test_setup_is_atomic_and_provider_responses_do_not_include_env_values(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

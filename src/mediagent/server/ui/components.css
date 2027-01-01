@@ -1,0 +1,199 @@
+/* The same field, focus, selection and feedback states on every screen. */
+:root {
+  accent-color:var(--blue);
+  scrollbar-color:color-mix(in srgb,var(--muted) 54%,transparent) transparent;
+  scrollbar-width:thin;
+}
+::selection { background:color-mix(in srgb,var(--blue) 24%,transparent); color:var(--ink) }
+:where(dialog,#filters,.details,textarea,.picker-list,header) { scrollbar-width:thin }
+:where(button,.btn,nav a):focus-visible { outline-offset:3px }
+:where(input,textarea) { caret-color:var(--accent) }
+:where(input,textarea):autofill { -webkit-text-fill-color:var(--ink); box-shadow:inset 0 0 0 1000px var(--field) }
+input::-ms-reveal,input::-ms-clear { display:none }
+textarea::-webkit-resizer {
+  background:linear-gradient(135deg,transparent 42%,var(--muted) 43% 49%,transparent 50% 64%,var(--muted) 65% 71%,transparent 72%) center/10px 10px no-repeat;
+}
+:is(#batch,#tag-form,dialog) :where(input:not([type=checkbox],[type=range]),textarea):focus,
+#search:focus-within {
+  outline:0; border-color:var(--blue); box-shadow:0 0 0 3px var(--ring);
+}
+#search:focus-within { background:var(--panel); box-shadow:inset 0 0 0 1px var(--blue),0 0 0 3px var(--ring) }
+#search #query:focus { box-shadow:none }
+.field-title,.secret-field { display:flex; align-items:center; justify-content:space-between; gap:8px }
+.password { display:grid; gap:8px }
+.secret-field { position:relative }
+#token { padding-right:48px }
+#reveal { position:absolute; right:1px; color:var(--muted); background:none; min-height:calc(var(--tap) - 2px) }
+.field-error { color:var(--red); display:flex; align-items:center; gap:6px; overflow-wrap:anywhere }
+.field-error svg { width:16px; height:16px }
+dialog>form>.field-error { margin-top:-8px }
+#batch .field-error,#tag-form .field-error { flex-basis:100%; order:3 }
+#batch .field-error { white-space:normal }
+@media (min-width:901px) {
+  #batch:has(.field-error) { align-items:flex-start }
+  #batch-tags { display:grid; grid-template-columns:auto auto }
+  #batch .field-error { grid-column:1/-1 }
+  #selected { display:flex; align-items:center; min-height:var(--tap) }
+}
+:is(#batch,#tag-form,dialog) [aria-invalid=true] {
+  border-color:var(--red); box-shadow:0 0 0 3px color-mix(in srgb,var(--red) 12%,transparent);
+}
+#notice button { margin-left:auto }
+#notice svg,.error svg { align-self:flex-start; margin-top:2px }
+#notice svg { align-self:center; margin-top:0 }
+#notice button { flex:none }
+#notice { scroll-margin-top:200px }
+#toast svg { width:20px; height:20px }
+#toast button:focus-visible { outline-color:currentColor }
+
+/* Settings use multi-select checks for providers and a switch for an instant preference. */
+input[type=checkbox] {
+  display:grid; place-content:center; flex:none; margin:0; padding:0; cursor:pointer;
+  width:18px; height:18px; border-radius:5px; border:1px solid color-mix(in srgb,var(--muted) 75%,var(--panel));
+  background:var(--panel);
+}
+input[type=checkbox]:checked { background:var(--blue); border-color:var(--blue) }
+#choices input::after {
+  content:""; width:5px; height:9px; margin-top:-2px; border:solid #fff; border-width:0 2px 2px 0;
+  transform:rotate(45deg) scale(.75); opacity:0;
+}
+#choices input:checked::after { transform:rotate(45deg) scale(1); opacity:1 }
+#shield {
+  width:40px; height:24px; border:0; border-radius:16px; margin-left:auto;
+  justify-content:start; padding:3px;
+}
+#shield:not(:checked) { background:color-mix(in srgb,var(--muted) 72%,var(--field)) }
+#shield::before { content:""; width:18px; height:18px; border-radius:50%; background:white; box-shadow:0 1px 3px #0002 }
+#shield:checked::before { transform:translateX(16px) }
+#choices { row-gap:4px; margin-inline:-8px }
+#choices label { padding:4px 8px; gap:12px; border-radius:8px; font-weight:400 }
+#setup-form { gap:12px }
+#setup-form h3 { margin-top:4px }
+#setup-form .inline,#setup-form summary { font-weight:400; gap:12px }
+#setup-form :is(summary,.inline)>svg { color:var(--muted) }
+#status { display:flex; align-items:center; gap:12px; color:var(--muted); font-size:.8125rem }
+#status::before {
+  content:""; width:8px; height:8px; margin-inline:5px; border-radius:50%; background:var(--red);
+  box-shadow:0 0 0 4px var(--bad);
+}
+body:has(#dot.ok) #status::before { background:var(--green); box-shadow:0 0 0 4px var(--ok) }
+#theme { background:var(--field); font-size:.8125rem; padding-inline:12px }
+summary {
+  display:flex; align-items:center; min-height:var(--tap); border-radius:var(--edge);
+  list-style:none; margin-inline:-8px; padding-inline:8px;
+}
+summary::-webkit-details-marker { display:none }
+summary>span { display:flex; color:var(--muted); margin-left:auto }
+details[open] summary>span { transform:rotate(180deg) }
+#storage { display:grid; gap:12px; padding:12px; margin:4px 0 0; border-radius:10px; background:var(--field) }
+#storage>div { display:flex; align-items:center; flex-wrap:wrap; gap:4px; font-size:.8125rem }
+#storage b { font-weight:500 }
+#storage span { margin-left:auto; display:flex; align-items:center; gap:4px; font-size:.75rem }
+#storage svg { width:15px; height:15px }
+.ready { color:var(--green) }
+.blocked { color:var(--red) }
+#storage small { width:100%; font-size:.75rem; overflow-wrap:anywhere }
+#setup-form small,#url-help { font-size:.8125rem; line-height:1.65 }
+
+/* Task surfaces keep the action row and header in the same order as the form. */
+dialog:not(#asset-lightbox) { box-shadow:0 18px 64px #070d211f,0 3px 8px #0b143414 }
+dialog form>h2 {
+  display:flex; align-items:center; gap:12px; font-size:1.125rem; line-height:1.4;
+  margin-bottom:4px; letter-spacing:-.015em;
+}
+dialog form>h2 svg,.shield-mark,.empty>svg {
+  width:36px; height:36px; padding:8px; border-radius:10px; background:var(--tint); color:var(--accent);
+}
+#confirm-title { min-width:0 }
+#confirm h2 svg { color:var(--red); background:var(--bad) }
+#confirm .danger { color:#fff; background:#bf2b3e }
+#confirm p { color:var(--muted) }
+#curtain { width:min(340px,90vw) }
+.shield-mark { display:grid; place-items:center; margin:0 auto 16px; width:48px; height:48px; border-radius:14px }
+.shield-mark svg { width:24px; height:24px }
+#curtain kbd { color:#fff; background:#ffffff20; border-color:#ffffff40 }
+dialog>form>.actions:last-child {
+  border-top:1px solid var(--line); padding-top:16px; margin-top:4px;
+}
+dialog form>.actions>[data-close],#confirm button[value=cancel] { color:var(--muted) }
+#add-form textarea { font-weight:400 }
+#url-help { margin-top:-8px }
+#tag-form button { color:var(--accent) }
+#tags button { color:var(--ink); gap:6px; padding-inline:12px }
+#tags button svg { color:var(--muted) }
+#batch { box-shadow:var(--shadow),0 2px 6px #1014260d }
+#selected { font-weight:600 }
+#pages button,.page-nav button { padding-inline:0; min-width:var(--tap); border:1px solid var(--line); background:var(--panel) }
+#pages,.page-nav { gap:16px; font-size:.8125rem }
+#pages svg,.page-nav svg { width:16px; height:16px }
+.empty>svg { width:48px; height:48px; padding:12px; border-radius:14px }
+#filter-note button { white-space:normal; text-align:left; overflow-wrap:anywhere }
+
+/* Top-layer hint, with a key cap for available shortcuts. */
+#hint {
+  position:fixed; inset:auto; margin:0; padding:6px 10px; border:0; border-radius:7px;
+  background:var(--ink); color:var(--bg); box-shadow:var(--shadow); pointer-events:none;
+  font-size:.8125rem; font-weight:500; max-width:min(32ch,calc(100vw - 16px)); overflow-wrap:anywhere;
+  max-height:min(7rem,calc(100dvh - 16px)); overflow:hidden;
+}
+#hint:popover-open { display:flex; align-items:center; gap:8px }
+#hint kbd { background:color-mix(in srgb,currentColor 14%,transparent); color:inherit; border-color:transparent }
+button.switch[aria-busy=true] { cursor:progress; opacity:.6 }
+button[aria-busy=true]:not(.switch) { cursor:progress; color:transparent!important; position:relative; opacity:.76 }
+button[aria-busy=true]:not(.switch)::after {
+  content:""; position:absolute; inset:0; margin:auto; width:14px; height:14px; border-radius:50%;
+  border:2px solid var(--muted); border-right-color:transparent;
+}
+button.primary[aria-busy=true]:not(.switch)::after { border-color:white; border-right-color:transparent }
+@media (hover:hover) and (pointer:fine) {
+  #choices label:hover,summary:hover,#theme:hover,#tag-form button:hover,#batch-tags button:hover { background:var(--hover) }
+  #choices label:hover input:not(:checked) { border-color:var(--accent) }
+  #tags button:hover { background:var(--hover) }
+  #tags button:hover svg { color:var(--red) }
+  #confirm .danger:enabled:hover { background:#a92033 }
+  .providers .row:hover .initial { color:var(--accent); background:var(--tint) }
+  :is(#pages,.page-nav) button:enabled:hover { border-color:var(--stroke); background:var(--field) }
+  #search:not(:focus-within):hover { box-shadow:inset 0 0 0 1px var(--line) }
+  :is(#batch,#tag-form,dialog) :is(input:not([type=checkbox],[type=range]),textarea):not(:focus,[aria-invalid]):hover { border-color:var(--muted) }
+}
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.keyboard) #choices input::after,body:not(.keyboard) #shield::before { transition:transform 160ms var(--ease-out),opacity 125ms ease }
+  body:not(.keyboard) :is(#choices input,#shield,#choices label,summary,.initial,#search,textarea,input:not([type=range])),
+  body:not(.keyboard) .switch::before { transition:background-color 125ms ease,border-color 125ms ease,box-shadow 160ms var(--ease-out) }
+  body:not(.keyboard) summary>span { transition:transform 160ms var(--ease-out) }
+  body:not(.keyboard) #hint:popover-open:not(.instant) {
+    transform-origin:center; transition:transform 125ms var(--ease-out),opacity 125ms var(--ease-out);
+    @starting-style { opacity:0; transform:scale(.97) }
+  }
+  button[aria-busy=true]:not(.switch)::after { animation:waiting 700ms linear infinite }
+  @keyframes waiting { to { transform:rotate(360deg) } }
+  body:not(.keyboard) .check svg { transition:opacity 125ms ease }
+  body:not(.keyboard) :is(.check,.thumb em) { transition:background-color 125ms ease,border-color 125ms ease }
+  body:not(.keyboard) :is(.like,#love) svg { transition:transform 160ms var(--ease-out) }
+  body:not(.keyboard) :is(.like,#love):active svg { transform:scale(.9) }
+  @supports (interpolate-size:allow-keywords) {
+    body:not(.keyboard) details::details-content {
+      interpolate-size:allow-keywords; height:0; opacity:0; overflow:clip;
+      transition:height 200ms var(--ease-out),opacity 160ms var(--ease-out),content-visibility 200ms allow-discrete;
+    }
+    body:not(.keyboard) details[open]::details-content { height:auto; opacity:1 }
+  }
+}
+@media (prefers-reduced-motion:reduce) {
+  body:not(.keyboard) :is(#choices input,.check,.switch)::after { transition:opacity 125ms ease }
+}
+@media (forced-colors:active) {
+  input[type=checkbox],.switch::before { border:1px solid ButtonText; background:Canvas }
+  #choices input:checked,#shield:checked,.switch[aria-checked=true]::before { background:Highlight; forced-color-adjust:none }
+  #choices input:checked::after { border-color:HighlightText }
+  #shield::before,.switch::after { background:ButtonText }
+  #shield:checked::before,.switch[aria-checked=true]::after { background:HighlightText }
+  :focus-visible { outline:2px solid Highlight!important }
+}
+@media (max-width:370px) {
+  #choices { column-gap:4px }
+  #choices label { padding-inline:6px; gap:8px }
+  #setup-form .inline { gap:8px }
+  #setup-form .actions { flex-wrap:nowrap }
+  #setup-form .actions button { padding-inline:6px }
+}
