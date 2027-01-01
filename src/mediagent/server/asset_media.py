@@ -15,7 +15,7 @@ import stat
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
@@ -273,6 +273,32 @@ def _cache_name(info: dict[str, Any]) -> str:
     return f"{asset}_v2_{_slot(info['entry_id'])}_{version}.webp"
 
 
+class _ThumbnailBudget:
+    """One startup census, then constant-space admission shared by decoder threads."""
+
+    def __init__(self, cache_mib: int):
+        self.limit = max(0, cache_mib) * 1024 * 1024
+        self._remaining = 0
+        self._lock = threading.Lock()
+
+    def set_usage(self, used: int | None) -> None:
+        with self._lock:
+            self._remaining = 0 if used is None else max(0, self.limit - used)
+
+    def store(self, path: Path, data: bytes) -> None:
+        # Never delay responses on the census, or admit a write on a partial count.
+        with self._lock:
+            if len(data) > self._remaining:
+                return
+            self._remaining -= len(data)
+        try:
+            _atomic_write_bytes(path, data)
+        except OSError:
+            # A full or read-only cache must not take the gallery offline.
+            with self._lock:
+                self._remaining += len(data)
+
+
 def cleanup_thumbnail_cache(
     db_path: Path,
     library_dir: Path,
@@ -280,36 +306,53 @@ def cleanup_thumbnail_cache(
     *,
     grace_seconds: float = 60.0,
     stop: threading.Event | None = None,
+    _budget: _ThumbnailBudget | None = None,
 ) -> dict[str, int]:
     """Sweep only existing cache entries, without opening or statting media."""
     stats = {"scanned": 0, "removed": 0, "kept": 0}
     directory = data_dir / "thumbnails"
     try:
-        require_safe_path(directory, data_dir, allow_missing=False)
+        require_safe_path(directory, data_dir, allow_missing=True)
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            return stats
+    except FileNotFoundError:
+        if _budget is not None:
+            _budget.set_usage(0)
+        return stats
     except PathSafetyError:
         return stats
-    if not directory.is_dir():
-        return stats
     now = time.time()
+    used = 0
+    complete = True
     with os.scandir(directory) as files, db.connect(db_path) as connection:
         for batch in itertools.batched(files, 128):
             if stop is not None and stop.is_set():
+                complete = False
                 break
             pending = []
             for file in batch:
                 match = _CACHE_NAME.fullmatch(file.name)
-                if not match or not file.is_file(follow_symlinks=False):
+                if not match:
                     continue
+                path = Path(file.path)
                 try:
-                    age = now - file.stat(follow_symlinks=False).st_mtime
+                    metadata = path.lstat()
+                except FileNotFoundError:
+                    continue
                 except OSError:
+                    complete = False
+                    continue
+                if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                     continue
                 stats["scanned"] += 1
+                age = now - metadata.st_mtime
                 if age >= grace_seconds:
-                    pending.append((file.path, match["asset"], match["slot"], age))
+                    pending.append((path, match["asset"], match["slot"], age, metadata))
+                else:
+                    used += metadata.st_size
             if not pending:
                 continue
-            ids = {asset for _, asset, _, _ in pending}
+            ids = {asset for _, asset, _, _, _ in pending}
             active = {
                 (row["asset_id"], _slot(row["library_entry_id"]))
                 for row in connection.execute(
@@ -324,14 +367,29 @@ def cleanup_thumbnail_cache(
                     tuple(ids),
                 )
             }
-            for path, asset, slot, age in pending:
-                if (asset, slot) in active and age < _MAX_CACHE_AGE:
+            for path, asset, slot, age, metadata in pending:
+                used += metadata.st_size
+                over_limit = _budget is not None and used > _budget.limit
+                if not over_limit and (asset, slot) in active and age < _MAX_CACHE_AGE:
                     continue
                 try:
-                    Path(path).unlink()
+                    require_safe_path(path, data_dir, allow_missing=False)
+                    current = path.lstat()
+                    if (
+                        not os.path.samestat(metadata, current)
+                        or current.st_nlink != 1
+                        or current.st_mtime_ns != metadata.st_mtime_ns
+                        or current.st_size != metadata.st_size
+                    ):
+                        complete = False
+                        continue
+                    path.unlink()
                     stats["removed"] += 1
-                except OSError:
+                    used -= metadata.st_size
+                except (OSError, PathSafetyError):
                     continue
+    if _budget is not None and complete:
+        _budget.set_usage(used)
     stats["kept"] = stats["scanned"] - stats["removed"]
     return stats
 
@@ -367,6 +425,7 @@ def _lookup_thumbnail(
 
 def _render_thumbnail(
     db_path: Path, library_dir: Path, data_dir: Path, info: dict[str, Any], path: Path,
+    budget: _ThumbnailBudget | None = None,
 ) -> bytes:
     try:
         # The decoder may have been queued while the file was moved.
@@ -382,7 +441,10 @@ def _render_thumbnail(
         require_safe_path(path, data_dir, allow_missing=True)
     except PathSafetyError:
         raise AssetMediaError("unsafe_cache", "Invalid thumbnail path.", status_code=403) from None
-    _atomic_write_bytes(path, data)
+    if budget is None:
+        _atomic_write_bytes(path, data)
+    else:
+        budget.store(path, data)
     return data
 
 
@@ -401,25 +463,46 @@ def get_or_create_thumbnail(
     return path, "image/webp"
 
 
+def thumbnail_limits(env: Mapping[str, str]) -> tuple[bool | None, int]:
+    """Validate before opening a database or starting a worker."""
+    profile = env.get("MEDIAGENT_RESOURCE_MODE", "auto").strip().lower()
+    modes = {"auto": None, "low": True, "standard": False}
+    if profile not in modes:
+        raise ValueError("MEDIAGENT_RESOURCE_MODE must be auto, low or standard.")
+    size = env.get("MEDIAGENT_THUMBNAIL_CACHE_MIB", "256").strip()
+    if not size.isascii() or not size.isdecimal() or len(size) > 10:
+        raise ValueError("MEDIAGENT_THUMBNAIL_CACHE_MIB must be a nonnegative integer of up to ten digits.")
+    return modes[profile], int(size)
+
+
 class ThumbnailService:
     """One in-flight task per thumbnail. Cached requests never wait for ffmpeg."""
 
-    def __init__(self, db_path: Path, library_dir: Path, data_dir: Path):
+    def __init__(
+        self, db_path: Path, library_dir: Path, data_dir: Path, *,
+        low_power: bool | None = None, cache_mib: int = 256,
+    ):
         self._roots = (db_path, library_dir, data_dir)
+        if low_power is None:
+            low_power = (os.cpu_count() or 1) <= 2
         self._lookups = asyncio.Semaphore(6)
-        self._images = asyncio.Semaphore(2)
         self._videos = asyncio.Semaphore(1)
+        self._images = self._videos if low_power else asyncio.Semaphore(2)
+        self._budget = _ThumbnailBudget(cache_mib)
         self._pending: dict[tuple[str, str | None], asyncio.Task[bytes]] = {}
         self._cleanup: asyncio.Task | None = None
         self._closing = threading.Event()
 
     def start(self) -> None:
+        if self._cleanup is not None and not self._closing.is_set():
+            return
         self._closing.clear()
+        self._budget.set_usage(None)
         self._cleanup = asyncio.create_task(self._sweep())
 
     async def _sweep(self) -> None:
         try:
-            await asyncio.to_thread(cleanup_thumbnail_cache, *self._roots, stop=self._closing)
+            await asyncio.to_thread(cleanup_thumbnail_cache, *self._roots, stop=self._closing, _budget=self._budget)
         except (OSError, sqlite3.Error):
             logging.getLogger(__name__).warning("Thumbnail cleanup unavailable.")
 
@@ -444,7 +527,7 @@ class ThumbnailService:
             limiter = self._videos if info["media_type"] == "video" else self._images
             async with limiter:
                 self._require_running()
-                return await asyncio.to_thread(_render_thumbnail, *self._roots, info, path)
+                return await asyncio.to_thread(_render_thumbnail, *self._roots, info, path, self._budget)
         except OSError:
             raise AssetMediaError("thumbnail_unavailable", "Thumbnail unavailable.", status_code=404) from None
         finally:
@@ -456,6 +539,8 @@ class ThumbnailService:
         from starlette.responses import Response
 
         self._require_running()
+        if self._cleanup is None:
+            self.start()
         key = (asset_id, entry_id)
         task = self._pending.get(key)
         if task is None:

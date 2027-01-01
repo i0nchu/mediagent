@@ -6,6 +6,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -177,6 +178,138 @@ class ThumbnailTests(unittest.TestCase):
         self.assertEqual(asset_media.cleanup_thumbnail_cache(*self.roots, grace_seconds=0)["scanned"], 0)
         self.assertEqual(list(protected.iterdir()), [sentinel])
 
+    def test_resource_limits_parse_before_service_creation(self):
+        self.assertEqual(asset_media.thumbnail_limits({}), (None, 256))
+        self.assertEqual(asset_media.thumbnail_limits(
+            {"MEDIAGENT_RESOURCE_MODE": "LOW", "MEDIAGENT_THUMBNAIL_CACHE_MIB": "0"}
+        ), (True, 0))
+        self.assertEqual(asset_media.thumbnail_limits({"MEDIAGENT_RESOURCE_MODE": "standard"}), (False, 256))
+        for env in ({"MEDIAGENT_RESOURCE_MODE": "unknown"}, {"MEDIAGENT_THUMBNAIL_CACHE_MIB": "-1"},
+                    {"MEDIAGENT_THUMBNAIL_CACHE_MIB": "oops"}):
+            with self.assertRaisesRegex(ValueError, "MEDIAGENT_"):
+                asset_media.thumbnail_limits(env)
+
+    def test_low_power_shares_one_decoder_across_image_comic_and_video(self) -> None:
+        async def exercise(cpu_count, override, shared):
+            with patch.object(os, "cpu_count", return_value=cpu_count):
+                service = asset_media.ThumbnailService(*self.roots, low_power=override)
+            async with service._videos:
+                self.assertTrue(service._videos.locked())
+                self.assertEqual(service._images.locked(), shared)
+            await service.close()
+
+        for cores, mode, shared in [(2, None, True), (8, None, False), (2, False, False), (8, True, True)]:
+            with self.subTest(cores=cores, low_power=mode):
+                asyncio.run(exercise(cores, mode, shared))
+
+    @unittest.skipUnless(HAS_SERVER_TEST_DEPS, "optional server dependencies are not installed")
+    def test_cache_admission_counts_grace_files_once_and_bounds_concurrent_writes(self) -> None:
+        original = self.seed()
+        self.seed("asset_b")
+        data = thumbnails.render(original, "image", original.stat().st_size)
+        cache = self.data / "thumbnails"
+        cache.mkdir()
+        recent = cache / "asset_recent_0123456789abcdef.webp"
+        recent.write_bytes(bytes(1024 * 1024 - len(data)))
+        unrelated = cache / "notes.txt"
+        unrelated.write_bytes(b"private")
+
+        async def exercise():
+            service = asset_media.ThumbnailService(*self.roots, low_power=False, cache_mib=1)
+            with patch.object(asset_media, "cleanup_thumbnail_cache", wraps=asset_media.cleanup_thumbnail_cache) as sweep:
+                service.start()
+                await service._cleanup
+                first, second = await asyncio.gather(service.response("asset_a"), service.response("asset_b"))
+                self.assertEqual(first.body, data)
+                self.assertEqual(second.body, data)
+                files = list(cache.glob("*_v2_*.webp"))
+                self.assertEqual(len(files), 1)
+                self.assertEqual(files[0].stat().st_size + recent.stat().st_size, 1024 * 1024)
+                cached_key = files[0].name.split("_v2_")[0]
+                with patch.object(thumbnails, "render", side_effect=AssertionError("cache miss")):
+                    hit = await service.response(cached_key, if_none_match=first.headers["etag"])
+                    self.assertEqual(hit.status_code, 304)
+                self.assertEqual(sweep.call_count, 1)
+                await service.close()
+
+        asyncio.run(exercise())
+        self.assertEqual(unrelated.read_bytes(), b"private")
+
+    @unittest.skipUnless(HAS_SERVER_TEST_DEPS, "optional server dependencies are not installed")
+    def test_pressure_sweep_respects_grace_and_never_removes_unrelated_files(self) -> None:
+        self.seed()
+        self.seed("asset_b")
+        old, _ = asset_media.get_or_create_thumbnail(*self.roots, "asset_a")
+        recent, _ = asset_media.get_or_create_thumbnail(*self.roots, "asset_b")
+        unrelated = old.parent / "my_vacation.webp"
+        unrelated.write_bytes(b"personal")
+        timestamp = time.time() - 120
+        for path in (old, unrelated):
+            os.utime(path, (timestamp, timestamp))
+
+        async def exercise():
+            service = asset_media.ThumbnailService(*self.roots, cache_mib=0)
+            service.start()
+            await service._cleanup
+            self.assertFalse(old.exists())
+            self.assertTrue(recent.exists())
+            self.assertEqual(unrelated.read_bytes(), b"personal")
+            response = await service.response("asset_a")
+            self.assertTrue(thumbnails.valid(response.body))
+            self.assertFalse(old.exists())
+            await service.close()
+
+        asyncio.run(exercise())
+
+    @unittest.skipUnless(HAS_SERVER_TEST_DEPS, "optional server dependencies are not installed")
+    def test_cache_write_failure_does_not_drop_response_or_spend_budget(self) -> None:
+        original = self.seed()
+        data = thumbnails.render(original, "image", original.stat().st_size)
+        cache = self.data / "thumbnails"
+        cache.mkdir()
+        (cache / "asset_recent_0123456789abcdef.webp").write_bytes(bytes(1024 * 1024 - len(data)))
+
+        async def exercise():
+            service = asset_media.ThumbnailService(*self.roots, cache_mib=1)
+            service.start()
+            await service._cleanup
+            with patch.object(asset_media, "_atomic_write_bytes", side_effect=OSError("full disk")):
+                first = await service.response("asset_a")
+            self.assertTrue(thumbnails.valid(first.body))
+            second = await service.response("asset_a")
+            self.assertEqual(first.body, second.body)
+            self.assertEqual(len(list(cache.glob("*_v2_*.webp"))), 1)
+            await service.close()
+
+        asyncio.run(exercise())
+
+    @unittest.skipUnless(HAS_SERVER_TEST_DEPS, "optional server dependencies are not installed")
+    def test_background_sweep_neither_blocks_responses_nor_allows_unaccounted_writes(self) -> None:
+        self.seed()
+        resume = threading.Event()
+        cleanup = asset_media.cleanup_thumbnail_cache
+
+        def delayed(*args, **kwargs):
+            self.assertTrue(resume.wait(5))
+            return cleanup(*args, **kwargs)
+
+        async def exercise():
+            service = asset_media.ThumbnailService(*self.roots)
+            with patch.object(asset_media, "cleanup_thumbnail_cache", side_effect=delayed):
+                service.start()
+                try:
+                    response = await asyncio.wait_for(service.response("asset_a"), 4)
+                    self.assertTrue(thumbnails.valid(response.body))
+                    self.assertFalse((self.data / "thumbnails").exists())
+                finally:
+                    resume.set()
+                await service._cleanup
+            await service.response("asset_a")
+            self.assertEqual(len(list((self.data / "thumbnails").iterdir())), 1)
+            await service.close()
+
+        asyncio.run(exercise())
+
     @unittest.skipUnless(HAS_SERVER_TEST_DEPS, "optional server dependencies are not installed")
     def test_shared_request_survives_aborted_waiter_and_honors_lifecycle_before_304(self) -> None:
         self.seed()
@@ -243,7 +376,7 @@ class ThumbnailTests(unittest.TestCase):
                     active -= 1
 
         async def exercise():
-            service = asset_media.ThumbnailService(*self.roots)
+            service = asset_media.ThumbnailService(*self.roots, low_power=False)
             with patch.object(thumbnails, "render", side_effect=blocking), patch.object(asset_media, "_MAX_PENDING", 3):
                 tasks = [asyncio.create_task(service.response(key)) for key in names]
                 try:

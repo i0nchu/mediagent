@@ -120,6 +120,7 @@ def create_app(
 ) -> FastAPI:
     """Create a FastAPI application backed by SQLite and an in-process worker."""
 
+    low_power, cache_mib = asset_media.thumbnail_limits(env or {})
     data_dir.mkdir(parents=True, exist_ok=True)
     library_dir.mkdir(parents=True, exist_ok=True)
     db.initialize_database(db_path)
@@ -155,7 +156,9 @@ def create_app(
         )
 
     catalog = AssetCatalog(db_path)
-    thumbs = asset_media.ThumbnailService(db_path, library_dir, data_dir)
+    thumbs = asset_media.ThumbnailService(
+        db_path, library_dir, data_dir, low_power=low_power, cache_mib=cache_mib,
+    )
     mutations = asyncio.Lock()
 
     @asynccontextmanager
