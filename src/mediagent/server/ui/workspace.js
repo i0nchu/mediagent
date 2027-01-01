@@ -6,6 +6,7 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => (
   {"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[ch]
 ));
 const paths = {
+  rail:"M5 3.5h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2ZM9 4v16",
   photos:"M3 16V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 15l6-6 6 6 3-3 3 3M15 8h.1M7 21h10",
   heart:"M12 21C10 19 2 14 2 8a5.5 5.5 0 0 1 10-3 5.5 5.5 0 0 1 10 3c0 6-8 11-10 13Z",
   tune:"M3 7h9m4 0h5M3 17h4m4 0h10M16 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M11 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0",
@@ -36,7 +37,7 @@ const paths = {
   other:"M5 3h9l5 5v13H5zM14 3v6h5",
 };
 function icon(name) {
-  return `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="${paths[name] || paths.other}"/></svg>`;
+  return `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"><path d="${paths[name] || paths.other}"/></svg>`;
 }
 $$("[data-icon]").forEach(el => el.insertAdjacentHTML("afterbegin", icon(el.dataset.icon)));
 const labels = {library:"媒體庫", queue:"下載佇列", subscriptions:"追蹤訂閱", trash:"已移除", providers:"來源模組"};
@@ -54,12 +55,10 @@ const bytes = size => {
 };
 const dateFormat = new Intl.DateTimeFormat("zh-TW", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
 const date = raw => raw && Number.isFinite(Date.parse(raw)) ? dateFormat.format(new Date(raw)) : "—";
-function tabs(selector, values, selected) {
-  $(selector).innerHTML = Object.entries(values).map(([key,label]) =>
-    `<button data-value="${key}" aria-pressed="${selected === key}">${label}</button>`).join("");
-}
-function empty(title, copy, buttons = "", art = false) {
-  return `<div class="empty">${art ? $("#empty-art").innerHTML : ""}<h2>${esc(title)}</h2>
+function empty(title, copy, buttons = "") {
+  const symbol = {library:"photos",queue:"download",subscriptions:"rss",trash:"trash",providers:"plug"};
+  const glyph = state.query ? "search" : state.kind === "liked" ? "heart" : symbol[state.view];
+  return `<div class="empty">${icon(glyph)}<h2>${esc(title)}</h2>
     <p>${esc(copy)}</p><div class="actions">${buttons}</div></div>`;
 }
 function toast(message, undo, label = "復原") {
@@ -77,6 +76,12 @@ function toast(message, undo, label = "復原") {
 }
 function report(error) {
   if (error.name === "AbortError") return;
+  if (curtain.open) {
+    // Keep late errors behind the privacy screen and discard them on logout.
+    const epoch = session;
+    curtain.addEventListener("close",() => { if (session === epoch) report(error); },{once:true});
+    return;
+  }
   const modal = dialog();
   const msg = error.message || "操作失敗，請再試一次。";
   if (modal) {
@@ -170,10 +175,11 @@ function lock() {
   $("#shield").checked = preference("shield") === "true";
   clearFilters();
   state.items = [];
+  state.total = 0;
   state.version = null;
   $("#rows").lastHTML = "";
   $("#filters").hidePopover?.();
-  for (const name of ["assets","rows","metadata","storage","tags","choices","player","total","filter-note","file-title","file-actions","confirm-title","confirm p","toast","notice","asset-platform-filter","source","pages","pending"]) {
+  for (const name of ["assets","rows","metadata","storage","tags","choices","player","total","filter-note","file-title","file-actions","confirm-title","confirm p","toast","notice","asset-platform-filter","source","pages","pending","position","job-filters"]) {
     $("#" + name).replaceChildren();
   }
   $("#toast").hidden = $("#notice").hidden = $("#loading").hidden = true;
@@ -186,8 +192,10 @@ async function health() {
   state.authenticated = true;
   $("#logout").hidden = !h.auth_required;
   $("#dot").classList.toggle("ok", h.worker_running);
-  $("#status").textContent = h.worker_running ? "背景服務運作中" : "背景服務已停止";
-  $("#dot").parentElement.title = "快速設定 · " + $("#status").textContent;
+  const status = h.worker_running ? "背景服務運作中" : "背景服務已停止";
+  if ($("#status").textContent !== status) $("#status").textContent = status;
+  if ($("#worker").textContent !== status) $("#worker").textContent = status;
+  $("[data-open=setup]").title = "快速設定 · " + status;
   const count = h.jobs.pending + h.jobs.running;
   $("#pending").textContent = count;
   $("#pending").hidden = !count;
@@ -197,6 +205,7 @@ function clearFilters() {
   clearTimeout(searchTimer);
   state.page = 0;
   state.query = state.exact = state.kind = state.origin = $("#query").value = "";
+  showSearch(false);
   $("#sort").value = "newest";
   $("#asset-platform-filter").value = "";
   endSelection();
@@ -211,7 +220,11 @@ async function navigate(view, {query = "", exact = ""} = {}) {
   state.status = "";
   state.jobsPage = 0;
   if (location.hash !== "#" + view) history.pushState(null,"","#" + view);
-  document.title = "Mediagent · " + labels[view];
+  document.title = curtain.open ? "Mediagent" : "Mediagent · " + labels[view];
+  $("#filters").hidePopover?.();
+  $("#search").hidden = !libraryView();
+  $("#job-filters").hidden = view !== "queue";
+  if (query) $("#find").setAttribute("aria-expanded","true");
   $("#title").textContent = labels[view];
   if (switched) {
     $("#total").textContent = "";
@@ -223,9 +236,9 @@ async function navigate(view, {query = "", exact = ""} = {}) {
   }
   $("#asset-type-seg").hidden = $("#tools").hidden = $("#library").hidden = !libraryView();
   $("#other").hidden = libraryView();
-  $("#new-sub").hidden = view !== "subscriptions";
+  $("#new-sub").hidden = true;
   $("#rows").classList.toggle("providers", view === "providers");
-  $("#query").placeholder = view === "trash" ? "搜尋已移除" : "搜尋媒體";
+  $("#query").placeholder = view === "trash" ? "搜尋已移除" : "搜尋檔名、作者或標籤";
   for (const link of $$("nav a")) {
     if (link.hash === "#" + view) link.setAttribute("aria-current","page");
     else link.removeAttribute("aria-current");
@@ -276,7 +289,45 @@ function search() {
   state.exact = "";
   filter();
 }
-$("#search").onsubmit = e => { e.preventDefault(); search(); };
+// Use the same controls and input on both layouts so rotation preserves drafts.
+const narrow = matchMedia("(max-width: 900px)");
+function arrangeHeader() {
+  const brand = $(".brand-row"), utilities = $(".utilities");
+  if (narrow.matches) {
+    if ($("#query").value) $("#find").setAttribute("aria-expanded","true");
+    $(".heading").prepend(brand);
+    $("#new-job").before(utilities);
+  } else {
+    $("header").prepend(brand);
+    $("header").append(utilities);
+  }
+}
+narrow.addEventListener("change",arrangeHeader);
+arrangeHeader();
+$("#rail").onclick = () => {
+  const collapsed = document.body.classList.toggle("collapsed");
+  $("#rail").setAttribute("aria-pressed",String(collapsed));
+  $("#rail").title = collapsed ? "展開側欄" : "精簡側欄";
+};
+for (const link of $$("nav a")) link.title = link.querySelector("span").textContent;
+function showSearch(expanded) {
+  $("#find").setAttribute("aria-expanded",String(expanded));
+  if (expanded) $("#query").select();
+}
+$("#find").onclick = () => {
+  if ($("#find").getAttribute("aria-expanded") === "true") $("#close-search").click();
+  else showSearch(true);
+};
+$("#close-search").onclick = () => {
+  $("#query").value = "";
+  showSearch(false);
+  search();
+  $("#find").focus();
+};
+$("#query").onkeydown = e => {
+  if (e.key === "Escape" && !e.isComposing && !e.target.value && narrow.matches) $("#close-search").click();
+};
+$("#search").onsubmit = e => { e.preventDefault(); search(); if (narrow.matches) $("#query").blur(); };
 $("#query").oninput = e => {
   clearTimeout(searchTimer);
   if (!e.isComposing) searchTimer = setTimeout(search,e.target.value ? 160 : 0);
@@ -304,9 +355,10 @@ function preference(key,value) {
 }
 function theme(light) {
   document.documentElement.classList.toggle("light",light);
+  $('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
   $("#theme").innerHTML = light ? icon("moon")+"深色模式" : icon("sun")+"淺色模式";
 }
-theme(preference("theme") === "light");
+theme(preference("theme") !== "dark");
 $("#theme").onclick = () => {
   const light = !document.documentElement.classList.contains("light");
   preference("theme",light ? "light" : "dark");
@@ -314,19 +366,21 @@ $("#theme").onclick = () => {
 };
 $("#shield").checked = preference("shield") === "true";
 $("#shield").onchange = e => preference("shield",String(e.target.checked));
+document.addEventListener("pointerdown",() => document.body.classList.remove("keyboard"),true);
 document.addEventListener("keydown", event => {
+  document.body.classList.add("keyboard");
   const key = event.key.toLowerCase();
   if (event.altKey || event.isComposing || !state.authenticated) return;
   if (!dialog() && libraryView() && (event.ctrlKey || event.metaKey) && key === "k") {
     event.preventDefault();
-    $("#query").select();
+    showSearch(true);
     return;
   }
   if (event.ctrlKey || event.metaKey || event.target.matches("input, textarea, select")) return;
   if (key === "p" && !event.repeat) return curtain.open ? curtain.close() : conceal();
   if (!dialog()) {
     if (key === "n") run(() => openDialog("add"));
-    if (key === "/" && libraryView()) { event.preventDefault(); $("#query").focus(); }
+    if (key === "/" && libraryView()) { event.preventDefault(); showSearch(true); }
     if (key === "escape" && state.selecting && !$("#filters").matches(":popover-open")) endSelection();
   }
   if (dialog() !== preview || event.target.closest("video,audio") || preview.inert) return;

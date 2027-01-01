@@ -2,7 +2,9 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#ffffff">
   <title>Mediagent · 媒體庫</title>
   <link rel="icon" href="data:,">
   <style>/* styles */</style>
@@ -10,13 +12,16 @@
 <body>
   <a class="skip" href="#main">跳到主要內容</a>
   <header>
-    <a class="brand" href="#library" aria-label="Mediagent 媒體庫">
-      <svg viewBox="0 0 40 36" width="36" height="34" aria-hidden="true">
-        <path fill="#9a8afa" d="M1 26 10 6a4 4 0 0 1 7.4.2L24 22l-4 9-6.4-14.9L8.5 29A4 4 0 1 1 1 26Z"/>
-        <path fill="#d1c6ff" d="M13 25.5 21.8 6a4 4 0 0 1 7.4 0L38 25.5a4 4 0 1 1-7.4 3.2l-5.1-12-5.1 12a4 4 0 1 1-7.4-3.2Z"/>
-      </svg>
-      Mediagent
-    </a>
+    <div class="brand-row">
+      <a class="brand" href="#library" aria-label="Mediagent 媒體庫">
+        <svg viewBox="0 0 40 36" width="30" height="28" aria-hidden="true">
+          <path class="mark-back" d="M1 26 10 6a4 4 0 0 1 7.4.2L24 22l-4 9-6.4-14.9L8.5 29A4 4 0 1 1 1 26Z"/>
+          <path class="mark-front" d="M13 25.5 21.8 6a4 4 0 0 1 7.4 0L38 25.5a4 4 0 1 1-7.4 3.2l-5.1-12-5.1 12a4 4 0 1 1-7.4-3.2Z"/>
+        </svg>
+        <span>Mediagent</span>
+      </a>
+      <button id="rail" class="icon" data-icon="rail" aria-label="精簡側欄" title="精簡側欄" aria-pressed="false"></button>
+    </div>
     <nav aria-label="工作區">
       <a href="#library" data-icon="photos"><span>媒體庫</span></a>
       <a href="#queue" data-icon="download"><span>下載佇列</span><b id="pending" hidden></b></a>
@@ -24,49 +29,60 @@
       <a href="#trash" data-icon="trash"><span>已移除</span></a>
       <a href="#providers" data-icon="plug"><span>來源模組</span></a>
     </nav>
-    <div class="actions">
-      <button class="icon" data-icon="hide" id="hide" aria-label="隱藏內容" title="隱藏內容 (P)"></button>
-      <button class="icon" data-icon="gear" data-open="setup" aria-label="快速設定" title="快速設定"><i id="dot"></i></button>
-      <button class="primary" data-icon="plus" data-open="add" title="新增下載 (N)">新增下載</button>
+    <div class="utilities">
+      <button class="icon" data-icon="hide" id="hide" aria-label="隱藏內容" title="隱藏內容 (P)"><span>隱藏內容</span><kbd>P</kbd></button>
+      <button class="icon" data-icon="gear" data-open="setup" aria-label="快速設定" title="快速設定"><span>快速設定</span></button>
+      <div class="service" role="status"><i id="dot"></i><span id="worker">連線中</span></div>
     </div>
   </header>
   <main id="main" tabindex="-1">
     <div class="heading">
       <div class="title"><h1 id="title">媒體庫</h1><span id="total" aria-live="polite"></span></div>
-      <div id="asset-type-seg" class="tabs" role="group" aria-label="媒體類型">
-        <button data-value="" aria-pressed="true">全部</button>
-        <button data-value="liked" data-icon="heart">收藏</button>
-        <button data-value="image">圖片</button>
-        <button data-value="video">影片</button>
-        <button data-value="comic">漫畫</button>
-        <button data-value="audio">音訊</button>
-        <button data-value="other">其他</button>
-      </div>
-      <div id="tools" class="actions">
-        <form role="search" id="search">
-          <span data-icon="search"></span>
-          <input type="search" id="query" aria-label="搜尋媒體庫" placeholder="搜尋媒體" maxlength="512" autocomplete="off" spellcheck="false">
-          <kbd>/</kbd>
-        </form>
-        <button class="icon" id="multi" title="多選" data-icon="select" aria-label="多選" aria-pressed="false"></button>
-        <button class="icon" data-icon="tune" id="filter" title="篩選與排序" aria-label="篩選與排序" popovertarget="filters"></button>
-        <div id="filters" popover>
-          <label>排序方式
-            <select id="sort" aria-label="排序">
-              <option value="newest">最新加入</option><option value="oldest">最早加入</option>
-              <option value="largest">檔案大小</option><option value="name">依檔名</option>
-            </select>
-          </label>
-          <label>來源<select id="asset-platform-filter"><option value="">全部來源</option></select></label>
-          <div id="layout" class="segment">
-            <button data-layout="grid" data-icon="grid">網格</button>
-            <button data-layout="compact" data-icon="compact">緊密</button>
-            <button data-layout="list" data-icon="list">清單</button>
+      <form role="search" id="search">
+        <span data-icon="search"></span>
+        <input type="search" id="query" aria-label="搜尋媒體庫" placeholder="搜尋媒體" maxlength="512" autocomplete="off" autocorrect="off" autocapitalize="none" enterkeyhint="search" spellcheck="false">
+        <kbd>/</kbd>
+        <button type="button" class="icon" data-icon="close" id="close-search" aria-label="關閉搜尋"></button>
+      </form>
+      <button class="primary" data-icon="plus" data-open="add" title="新增下載 (N)" id="new-job" aria-label="新增下載"><span>新增下載</span></button>
+      <button class="secondary" data-open="subscribe" data-icon="plus" id="new-sub" aria-label="新增訂閱" hidden><span>新增訂閱</span></button>
+      <div class="toolbar">
+        <div id="asset-type-seg" class="tabs" role="group" aria-label="媒體類型">
+          <button data-value="" data-icon="photos" aria-pressed="true">全部</button>
+          <button data-value="liked" data-icon="heart">收藏</button>
+          <button data-value="image" data-icon="image">圖片</button>
+          <button data-value="video" data-icon="video">影片</button>
+          <button data-value="comic" data-icon="comic">漫畫</button>
+          <button data-value="audio" data-icon="audio">音訊</button>
+          <button data-value="other" data-icon="other">其他</button>
+        </div>
+        <div id="tools" class="actions">
+          <button class="icon" data-icon="search" id="find" aria-label="搜尋" aria-expanded="false" aria-controls="search"></button>
+          <button class="icon" id="multi" title="多選" data-icon="select" aria-label="多選" aria-pressed="false"><span>多選</span></button>
+          <button class="icon" data-icon="tune" id="filter" title="篩選與排序" aria-label="篩選與排序" popovertarget="filters"><span>篩選</span></button>
+          <div id="views" class="segment" role="group" aria-label="顯示方式">
+            <button data-layout="grid" data-icon="grid" title="網格" aria-label="網格"></button>
+            <button data-layout="compact" data-icon="compact" title="緊密" aria-label="緊密"></button>
+            <button data-layout="list" data-icon="list" title="清單" aria-label="清單"></button>
           </div>
-          <button data-reset>重設篩選</button>
+          <div id="filters" popover>
+            <label>排序方式
+              <select id="sort" aria-label="排序">
+                <option value="newest">最新加入</option><option value="oldest">最早加入</option>
+                <option value="largest">檔案大小</option><option value="name">依檔名</option>
+              </select>
+            </label>
+            <label>來源<select id="asset-platform-filter"><option value="">全部來源</option></select></label>
+            <div id="layout" class="segment" role="group" aria-label="顯示方式">
+              <button data-layout="grid" data-icon="grid">網格</button>
+              <button data-layout="compact" data-icon="compact">緊密</button>
+              <button data-layout="list" data-icon="list">清單</button>
+            </div>
+            <button data-reset>重設篩選</button>
+          </div>
         </div>
       </div>
-      <button class="secondary" data-open="subscribe" data-icon="plus" id="new-sub" hidden>新增訂閱</button>
+      <div id="job-filters" class="tabs" role="group" aria-label="下載狀態" hidden></div>
     </div>
     <div id="notice" role="alert" hidden></div>
     <section id="library" aria-label="媒體檔案">
@@ -74,7 +90,7 @@
       <form id="batch" hidden>
         <span id="selected" aria-live="polite"></span>
         <button type="button" id="choose-all">全選本頁</button>
-        <label id="batch-tags"><input placeholder="輸入標籤" aria-label="批次標籤" maxlength="80"><button data-icon="tag">加標籤</button></label>
+        <label id="batch-tags"><input autocomplete="off" enterkeyhint="done" placeholder="輸入標籤" aria-label="批次標籤" maxlength="80"><button data-icon="tag">加標籤</button></label>
         <button type="button" id="batch-change"></button>
         <button type="button" id="clear" class="icon" aria-label="取消多選" data-icon="close"></button>
       </form>
@@ -82,7 +98,6 @@
       <div id="pages" class="actions"></div>
     </section>
     <section id="other" hidden>
-      <div id="job-filters" class="tabs"></div>
       <div id="rows"></div>
     </section>
     <div id="loading" role="status" aria-label="讀取中" hidden></div>
@@ -95,7 +110,7 @@
     <form id="add-form">
       <h2 id="add-title">新增下載</h2>
       <label>媒體或貼文網址
-        <textarea name="urls" autocomplete="off" spellcheck="false" autofocus required rows="5" placeholder="每行一個網址"></textarea>
+        <textarea name="urls" inputmode="url" autocorrect="off" autocapitalize="none" autocomplete="off" spellcheck="false" autofocus required rows="5" placeholder="每行一個網址"></textarea>
       </label>
       <small>建議使用公開的 HTTPS 網址，單次最多 100 筆。重複網址只會加入一次。</small>
       <div class="actions"><button type="button" data-close>取消</button><button class="primary" data-icon="download">加入佇列</button></div>
@@ -105,7 +120,7 @@
     <form id="subscribe-form">
       <h2 id="subscribe-title">新增訂閱</h2>
       <label>追蹤內容<select name="source" id="source" required></select></label>
-      <label id="target-label"><span></span><input name="target" autocomplete="off"></label>
+      <label id="target-label"><span></span><input name="target" autocorrect="off" autocapitalize="none" autocomplete="off"></label>
       <label>同步間隔<select name="interval">
         <option value="1800">每 30 分鐘</option><option value="3600" selected>每小時</option>
         <option value="21600">每 6 小時</option><option value="86400">每天</option>
@@ -147,34 +162,18 @@
       <button id="next" class="icon" data-icon="right" aria-label="下一筆"></button>
     </div>
     <div class="details">
-      <button class="icon" data-close data-icon="close" aria-label="關閉" autofocus></button>
-      <div class="actions"><small id="position"></small>
-        <button class="icon" id="love" data-icon="heart" title="收藏 (F)" aria-label="收藏"></button></div><h2 id="file-title"></h2>
+      <div class="preview-tools">
+        <small id="position"></small>
+        <button class="icon" id="love" data-icon="heart" title="收藏 (F)" aria-label="收藏"></button>
+        <button class="icon" data-close data-icon="close" aria-label="關閉" autofocus></button>
+      </div>
+      <h2 id="file-title"></h2>
       <div id="metadata"></div>
       <h3>標籤</h3><div id="tags"></div>
       <form id="tag-form" autocomplete="off"><input aria-label="新增標籤" maxlength="80" required placeholder="新增標籤"><button>加入</button></form>
       <div id="file-actions" class="actions"></div>
     </div>
   </dialog>
-  <template id="empty-art">
-    <svg width="186" height="126" viewBox="0 0 186 126" fill="none" aria-hidden="true">
-      <ellipse cx="93" cy="113" rx="73" ry="6" fill="#817baa"/>
-      <g transform="rotate(-13 74 63)">
-        <rect x="27" y="25" width="93" height="72" rx="9" fill="#95afff" stroke="#6383f6" stroke-width="1.5"/>
-        <rect x="36" y="34" width="75" height="53" rx="5" fill="#897bfb"/>
-        <path d="M60 46v28l22-14z" fill="white"/>
-      </g>
-      <g transform="rotate(9 113 63)">
-        <rect x="67" y="15" width="91" height="89" rx="9" fill="white" stroke="#b8c8e7" stroke-width="1.5"/>
-        <rect x="75" y="23" width="75" height="64" rx="5" fill="#e3efff"/>
-        <circle cx="128" cy="40" r="9" fill="#ffb464"/>
-        <path d="M75 68l22-21 41 40H80a5 5 0 0 1-5-5z" fill="#8f7afb"/>
-        <path d="M90 87l32-28 9 5 19-12v30a5 5 0 0 1-5 5z" fill="#38bba1"/>
-        <path d="M78 94h28" stroke="#d5deef" stroke-width="3" stroke-linecap="round"/>
-      </g>
-      <path d="M23 4l3 9 9 3-9 3-3 9-3-9-9-3 9-3zM168 72l2 7 7 2-7 2-2 7-2-7-7-2 7-2z" fill="#708cfa"/>
-    </svg>
-  </template>
   <div id="toast" role="status" hidden></div>
   <script>/* scripts */</script>
 </body>

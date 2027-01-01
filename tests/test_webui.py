@@ -85,6 +85,26 @@ class WebUITests(unittest.TestCase):
                     self.assertIn(f'href="{name}"', markup)
                 self.assertEqual(app.version, "2.0.0")
 
+    def test_responsive_controls_share_layout_choices_and_accessible_targets(self) -> None:
+        from mediagent.server.webui import render_webui_html
+
+        html = render_webui_html()
+        markup = html.split("<script>")[0].split("</style>")[-1]
+        identifiers = set(re.findall(r' id="([\w-]+)"', markup))
+        for target in re.findall(r'(?:aria-controls|aria-labelledby|popovertarget)="([^"]+)"', markup):
+            self.assertIn(target, identifiers)
+        for group in ("views", "layout"):
+            buttons = markup.split(f'id="{group}"')[1].split("</div>")[0]
+            self.assertEqual(re.findall(r'data-layout="(\w+)"', buttons), ["grid", "compact", "list"])
+        for button in re.findall(r"<button[^>]*></button>", markup):
+            # Confirmation and batch labels depend on the current operation.
+            if 'value="ok"' not in button and 'id="batch-change"' not in button:
+                self.assertRegex(button, r'aria-label="[^"]+"')
+        self.assertIn("viewport-fit=cover", html)
+        self.assertNotIn("user-scalable=no", html)
+        self.assertNotIn("maximum-scale=", html)
+        self.assertIn("prefers-reduced-motion:reduce", html)
+
     def test_setup_is_atomic_and_provider_responses_do_not_include_env_values(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

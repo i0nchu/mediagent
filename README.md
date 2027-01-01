@@ -28,8 +28,10 @@ Use a single server process per database.
   Cancelling prevents retries and late job updates. A transfer already in
   progress may still finish writing media.
 - **媒體庫** searches names, authors and tags as you type. Use `/` or
-  `Ctrl/Cmd + K` to focus search, `N` to add a download, and the filter
-  button to change the source, sort order or grid density, or switch to a list.
+  `Ctrl/Cmd + K` to focus search and `N` to add a download. Use **篩選**
+  to change the source and sort order. On desktop, switch between grid,
+  compact and list views in the toolbar and collapse the sidebar for more space.
+  On phones, tap the magnifier to search and find the layouts under **篩選**.
   Use the arrow keys to move between items. In the preview, swipe or press
   Left/Right to browse, `Z` to zoom an image, `F` to toggle **收藏**,
   and Escape to close. Favorites use the shared asset tag `收藏`.
@@ -46,7 +48,9 @@ Use a single server process per database.
 
 ### Privacy and local performance
 
-Press `P` or use the eye icon to hide the workspace and pause playback.
+The workspace opens in light mode unless you saved a different appearance
+in **快速設定**. Press `P` or use the eye icon to hide the workspace and
+pause playback.
 **快速設定** can also hide it when you switch tabs. Anyone at the keyboard
 can reveal it again. Use an operating system lock for unattended devices.
 Only layout, appearance and the tab privacy preference are saved in local

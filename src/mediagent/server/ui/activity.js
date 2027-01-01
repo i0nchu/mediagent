@@ -51,7 +51,19 @@ async function loadActivity(view,signal) {
   return () => {
     let html;
     if (view === "queue") {
-      tabs("#job-filters",jobStates,state.status);
+      const filters = $("#job-filters");
+      // Polling must not replace focused buttons or reset horizontal scrolling.
+      if (!filters.childElementCount) {
+        for (const [key,label] of Object.entries(jobStates)) {
+          const button = document.createElement("button");
+          button.dataset.value = key;
+          button.textContent = label;
+          filters.append(button);
+        }
+      }
+      for (const button of filters.children) {
+        button.setAttribute("aria-pressed",String(button.dataset.value === state.status));
+      }
       const total = state.status ? data.summary[state.status] : Object.values(data.summary).reduce((a,b) => a+b,0);
       if (!data.jobs.length && state.jobsPage > 0) { state.jobsPage--; return refresh(); }
       html = data.jobs.map(jobRow).join("") || empty(state.status ? "沒有符合的任務" : "下載佇列是空的",
@@ -69,7 +81,15 @@ async function loadActivity(view,signal) {
     $("#new-sub").hidden = view !== "subscriptions" || !data.subscriptions.length;
     const rows = $("#rows");
     if (rows.lastHTML !== html || !rows.childElementCount) {
+      const buttons = Array.from(rows.querySelectorAll("button"));
+      const active = buttons.indexOf(document.activeElement);
+      const key = active < 0 ? "" : JSON.stringify(buttons[active].dataset);
       rows.innerHTML = html;
+      if (active >= 0) {
+        const updated = Array.from(rows.querySelectorAll("button"));
+        const same = updated.find(b => !b.disabled && JSON.stringify(b.dataset) === key);
+        (same || $("#main")).focus({preventScroll:true});
+      }
       rows.lastHTML = html;
     }
   };
@@ -77,6 +97,8 @@ async function loadActivity(view,signal) {
 $("#job-filters").onclick = e => {
   const button = e.target.closest("button");
   if (!button) return;
+  button.scrollIntoView({block:"nearest",inline:"nearest"});
+  window.scrollTo(0,0);
   state.status = button.dataset.value;
   state.jobsPage = 0;
   run(refresh);
@@ -244,7 +266,7 @@ async function poll() {
   } catch {
     failures = Math.min(4,failures+1);
     $("#dot").classList.remove("ok");
-    $("#status").textContent = $("#dot").parentElement.title = "連線中斷，正在重試";
+    $("#worker").textContent = $("#status").textContent = $("[data-open=setup]").title = "連線中斷，正在重試";
   } finally {
     polling = false;
     schedule(failures ? 3000 * 2**failures : $("#pending").hidden ? 12000 : 2500);

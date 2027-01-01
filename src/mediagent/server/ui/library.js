@@ -98,7 +98,7 @@ function libraryEmpty() {
   }
   if (removed()) return empty("沒有已移除的檔案","移除的媒體會留在這裡，清理前隨時可以還原。",'<a class="btn" href="#library">回媒體庫</a>');
   return empty("加入第一筆媒體","貼上網址，下載完成後就能預覽、搜尋和整理。",
-    `<button class="primary" data-open="add">${icon("plus")}新增下載</button><a class="btn" href="#subscriptions">${icon("rss")}追蹤訂閱</a>`,true);
+    `<button class="primary" data-open="add">${icon("plus")}新增下載</button><a class="btn" href="#subscriptions">${icon("rss")}追蹤訂閱</a>`);
 }
 function makeTile(item) {
   const tile = document.createElement("div");
@@ -134,7 +134,7 @@ function paintTile(tile,item,index) {
 }
 function renderItems() {
   const el = $("#assets");
-  if (!state.items.length) el.innerHTML = libraryEmpty();
+  if (!state.items.length) { endSelection(); el.innerHTML = libraryEmpty(); }
   else {
     el.querySelector(".empty")?.remove();
     const keep = new Set(state.items.map(a => a.item_key));
@@ -184,7 +184,7 @@ $("#assets").onkeydown = e => {
 };
 $("#asset-type-seg").onclick = e => {
   const b = e.target.closest("button");
-  if (b && b.dataset.value !== state.kind) { state.kind = b.dataset.value; filter(); }
+  if (b && b.dataset.value !== state.kind) { state.kind = b.dataset.value; b.scrollIntoView({block:"nearest",inline:"nearest"}); filter(); }
 };
 function filter() {
   state.origin = $("#asset-platform-filter").value;
@@ -195,18 +195,24 @@ function filter() {
 }
 $("#asset-platform-filter").onchange = $("#sort").onchange = filter;
 function placeFilters() {
-  const top = $("#filter").getBoundingClientRect().bottom + 8;
-  $("#filters").style.setProperty("--filter-top",Math.max(10,Math.min(top,window.innerHeight - 290)) + "px");
+  const button = $("#filter").getBoundingClientRect();
+  const popover = $("#filters");
+  const right = Math.max(12,document.documentElement.clientWidth - button.right);
+  popover.style.setProperty("--filter-right",right + "px");
+  popover.style.setProperty("--filter-top",Math.max(8,Math.min(button.bottom + 8,window.innerHeight - 320)) + "px");
 }
 $("#filters").addEventListener("beforetoggle",e => { if (e.newState === "open") placeFilters(); });
 window.addEventListener("resize",() => { if ($("#filters").matches(":popover-open")) placeFilters(); });
-$("#layout").onclick = e => {
+$("#layout").onclick = $("#views").onclick = e => {
   const layout = e.target.closest("button")?.dataset.layout;
   if (!layout) return;
   setLayout(layout);
   $("#assets").classList.toggle("selecting",state.selecting);
   preference("layout",layout);
-  $("#filters").hidePopover?.();
+  if ($("#filters").matches(":popover-open")) {
+    $("#filters").hidePopover();
+    $("#filter").focus();
+  }
   window.scrollTo(0,0);
 };
 const savedLayout = preference("layout");
@@ -254,6 +260,7 @@ async function batch(action,items,tag) {
   } finally { changing = false; $("#batch").inert = false; }
 }
 function disposePlayer() {
+  clearSwipe();
   const playing = $("#player :is(video,audio)");
   if (playing) {
     playing.onerror = null;
@@ -282,6 +289,7 @@ function showItem(index) {
   const media = player.firstElementChild;
   if (media) media.onerror = () => {
     if (player.firstElementChild !== media) return;
+    clearSwipe();
     $("#zoom").hidden = true;
     player.textContent = "無法預覽，請確認原檔是否存在。";
   };
@@ -350,6 +358,7 @@ async function changeTag(changes) {
   $("#tag-form input").focus();
 }
 function zoom(on) {
+  clearSwipe();
   $("#player").classList.toggle("zoomed",on);
   $("#zoom").setAttribute("aria-pressed",String(on));
   $("#zoom").setAttribute("aria-label",on ? "符合視窗" : "放大圖片");
@@ -357,18 +366,109 @@ function zoom(on) {
   el.scrollTo(on ? (el.scrollWidth - el.clientWidth) / 2 : 0, on ? (el.scrollHeight - el.clientHeight) / 2 : 0);
 }
 $("#zoom").onclick = () => zoom(!$("#player").classList.contains("zoomed"));
-$("#player").onclick = e => { if (e.target.matches("img") && !$("#zoom").hidden) $("#zoom").click(); };
-let touch;
-$("#player").addEventListener("touchstart",e => {
-  touch = e.touches.length === 1 && e.target.matches("img") && !e.currentTarget.classList.contains("zoomed") ? e.touches[0] : null;
-},{passive:true});
-$("#player").addEventListener("touchend",e => {
-  if (!touch) return;
-  const dx = touch.clientX - e.changedTouches[0].clientX;
-  const dy = touch.clientY - e.changedTouches[0].clientY;
-  if (Math.abs(dx) > 52 && Math.abs(dx) > 2 * Math.abs(dy)) $(dx > 0 ? "#next" : "#prev").click();
-  touch = null;
-},{passive:true});
+const stage = $("#player");
+const lessMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let drag, neighbor, swipeFrame, swipeX = 0, didDrag = false;
+function clearSwipe() {
+  cancelAnimationFrame(swipeFrame);
+  drag = null;
+  neighbor?.remove();
+  neighbor = null;
+  if (swipeX && stage.firstElementChild) stage.firstElementChild.style.transform = "";
+  swipeX = 0;
+}
+function positionSlide(x,width) {
+  swipeX = x;
+  stage.firstElementChild.style.transform = `translateX(${x}px)`;
+  if (neighbor) neighbor.style.transform = `translateX(${x + neighbor.side * width}px)`;
+}
+function settleSlide(x,velocity,width) {
+  if (lessMotion.matches || !x) return clearSwipe();
+  // Analytic critically damped spring. A fresh touch can grab the current frame.
+  const start = performance.now(), omega = 2 * Math.PI / 300;
+  // Prevent extreme flicks from overshooting the destination.
+  if (velocity * x < 0 && Math.abs(velocity) > Math.abs(omega * x)) velocity = -omega * x;
+  function step(now) {
+    const t = Math.max(0,now - start);
+    const offset = (x + (velocity + omega * x) * t) * Math.exp(-omega * t);
+    if (Math.abs(offset) < .5 || lessMotion.matches) return clearSwipe();
+    positionSlide(offset,width);
+    swipeFrame = requestAnimationFrame(step);
+  }
+  step(start);
+}
+stage.onclick = e => {
+  if (!didDrag && e.target.matches("img") && !$("#zoom").hidden) $("#zoom").click();
+};
+stage.onpointerdown = e => {
+  didDrag = false;
+  if (!e.isPrimary) { clearSwipe(); didDrag = true; return; }
+  const image = stage.firstElementChild;
+  if (e.pointerType === "mouse" || !image?.matches("img") || stage.classList.contains("zoomed")) return;
+  cancelAnimationFrame(swipeFrame);
+  image.setPointerCapture(e.pointerId);
+  drag = {id:e.pointerId, start:e.clientX, top:e.clientY, from:swipeX, width:stage.clientWidth,
+    x:e.clientX, time:e.timeStamp, velocity:0};
+};
+stage.onpointermove = e => {
+  if (drag?.id !== e.pointerId) return;
+  const dx = e.clientX - drag.start, dy = e.clientY - drag.top;
+  if (!didDrag && Math.max(Math.abs(dx),Math.abs(dy)) < 10) return;
+  if (!didDrag && Math.abs(dy) > Math.abs(dx)) {
+    didDrag = true;
+    return clearSwipe();
+  }
+  didDrag = true;
+  const x = drag.from + dx, side = -Math.sign(x), width = drag.width;
+  drag.velocity = (e.clientX - drag.x) / Math.max(e.timeStamp - drag.time,8);
+  drag.x = e.clientX;
+  drag.time = e.timeStamp;
+  if (lessMotion.matches) return;
+  if (drag.side !== side) {
+    drag.side = side;
+    neighbor?.remove();
+    // Reuse the visible thumbnail. Never fetch adjacent originals speculatively.
+    const thumb = $("#assets").children[state.index + side]?.querySelector(".thumb img");
+    neighbor = side && thumb?.naturalWidth ? thumb.cloneNode() : null;
+    if (neighbor) {
+      neighbor.className = "swipe-neighbor";
+      neighbor.side = side;
+      stage.append(neighbor);
+    }
+  }
+  const edge = $(x < 0 ? "#next" : "#prev").disabled;
+  positionSlide(edge ? x * width * .55 / (width + .55 * Math.abs(x)) : x,width);
+};
+stage.onpointercancel = stage.onlostpointercapture = e => {
+  if (drag?.id !== e.pointerId) return;
+  settleSlide(swipeX,0,drag.width);
+  drag = null;
+};
+stage.onpointerup = e => {
+  if (drag?.id !== e.pointerId) return;
+  const {width,from,start,time} = drag;
+  const velocity = e.timeStamp - time < 50 ? drag.velocity : 0;
+  drag = null;
+  const delta = e.clientX - start;
+  const step = delta < 0 ? 1 : -1;
+  const target = $(step > 0 ? "#next" : "#prev");
+  // A quick flick can advance with less travel, a reversal can cancel a long drag.
+  const projected = delta + velocity * .99 / (1 - .99);
+  if (!didDrag || dialog() !== preview || target.disabled || -step * projected < Math.min(96,width / 4)) {
+    settleSlide(swipeX,target.disabled ? 0 : velocity,width);
+    return;
+  }
+  const previous = stage.firstElementChild;
+  target.click();
+  if (previous === stage.firstElementChild) return settleSlide(swipeX,0,width);
+  if (lessMotion.matches || !stage.firstElementChild?.matches("img")) return;
+  neighbor = previous;
+  neighbor.alt = "";
+  neighbor.className = "swipe-neighbor";
+  neighbor.side = -step;
+  stage.append(neighbor);
+  settleSlide(from + delta + step * width,velocity,width);
+};
 $("#tag-form").onsubmit = e => {
   e.preventDefault();
   const tag = $("#tag-form input").value.trim();
@@ -396,6 +496,7 @@ async function move(delta) {
   let index = state.index + delta;
   if (index < 0 || index >= state.items.length) {
     const previous = state.page;
+    state.anchor = null;
     state.page += delta;
     preview.inert = true;
     try { await refresh(true); } catch (e) { state.page = previous; throw e; }
@@ -408,9 +509,12 @@ async function move(delta) {
 $("#prev").onclick = () => run(() => move(-1));
 $("#next").onclick = () => run(() => move(1));
 preview.onclose = () => {
+  if (preview.open) return;
   disposePlayer();
   if (state.authenticated && libraryView()) {
-    $(`[data-item="${state.index}"]`)?.focus({preventScroll:true});
+    const item = $(`[data-item="${state.index}"]`);
+    item?.focus({preventScroll:true});
+    item?.scrollIntoView({block:"nearest",inline:"nearest"});
     if (state.query || state.kind === "liked" || dirty) {
       dirty = false;
       run(() => refresh(true));
