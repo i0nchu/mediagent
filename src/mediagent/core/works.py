@@ -80,7 +80,11 @@ def ensure_schema(c: sqlite3.Connection) -> None:
     for table, columns, owner in (
         ("assets", "metadata_json,state,merged_into_asset_id", "NEW.id"),
         ("asset_sources", "asset_id", "NEW.asset_id"),
-        ("asset_representations", "asset_id,active,representation_role", "NEW.asset_id"),
+        (
+            "asset_representations",
+            "asset_id,active,representation_role",
+            "NEW.asset_id",
+        ),
         (
             "media_items",
             "author_name,metadata_json,source_url,media_type",
@@ -124,7 +128,8 @@ def _tags(raw: str) -> str:
     except (ValueError, AttributeError):
         values = []
     return json.dumps(
-        [t for t in values if isinstance(t, str)] if isinstance(values, list) else [], ensure_ascii=False
+        [t for t in values if isinstance(t, str)] if isinstance(values, list) else [],
+        ensure_ascii=False,
     )
 
 
@@ -132,14 +137,23 @@ def _new_work(c, asset, mode, review, created, *, copy_tags):
     wid = "w_" + uuid4().hex
     c.execute(
         "INSERT INTO works(id,mode,review,tags_json,created_at) VALUES(?,?,?,?,?)",
-        (wid, mode, int(review), _tags(asset["metadata_json"]) if copy_tags else "[]", created),
+        (
+            wid,
+            mode,
+            int(review),
+            _tags(asset["metadata_json"]) if copy_tags else "[]",
+            created,
+        ),
     )
     return wid
 
 
 def _link(c, wid, sources, asset_id):
     c.execute("INSERT OR IGNORE INTO work_assets VALUES(?,?)", (wid, asset_id))
-    c.executemany("INSERT OR IGNORE INTO work_sources VALUES(?,?)", ((wid, sid) for sid in sources))
+    c.executemany(
+        "INSERT OR IGNORE INTO work_sources VALUES(?,?)",
+        ((wid, sid) for sid in sources),
+    )
 
 
 def _entries(c, aid):
@@ -162,19 +176,24 @@ def _bind(c, wid, position, rows, *, force_single=False):
     for entry, file in rows:
         if file and file["member_id"]:
             bindings.add(file["member_id"])
-        elif not file:
+        else:
+            # A V1 representation may predate its first completed source slot.
+            # Once claimed, the same bytes in another slot need a new member.
             prior = c.execute(
                 """
                 SELECT m.id FROM work_members m JOIN member_entries e ON e.member_id=m.id
-                WHERE m.work_id=? AND e.entry_id=? LIMIT 1
+                WHERE m.work_id=? AND e.entry_id=?
+                  AND (? OR NOT EXISTS (SELECT 1 FROM member_files f WHERE f.member_id=m.id))
+                LIMIT 1
             """,
-                (wid, entry["eid"]),
+                (wid, entry["eid"], file is None),
             ).fetchone()
             if prior:
                 bindings.add(prior[0])
     if force_single:
         first = c.execute(
-            "SELECT id FROM work_members WHERE work_id=? ORDER BY position LIMIT 1", (wid,)
+            "SELECT id FROM work_members WHERE work_id=? ORDER BY position LIMIT 1",
+            (wid,),
         ).fetchone()
         if first:
             bindings.add(first[0])
@@ -191,11 +210,16 @@ def _bind(c, wid, position, rows, *, force_single=False):
         """,
             (mid, wid, position, rows[0][0]["created_at"]),
         )
-    elif not c.execute("SELECT 1 FROM work_members WHERE id=? AND work_id=?", (mid, wid)).fetchone():
+    elif not c.execute(
+        "SELECT 1 FROM work_members WHERE id=? AND work_id=?", (mid, wid)
+    ).fetchone():
         raise ValueError("Work source relationship changed")
     for entry, file in rows:
         role = entry["role"]
-        if entry["reason"] == "retire legacy comic archive layout" and entry["state"] != "active":
+        if (
+            entry["reason"] == "retire legacy comic archive layout"
+            and entry["state"] != "active"
+        ):
             role = "retired"
         elif file and file["companion"]:
             role = "companion"
@@ -207,7 +231,9 @@ def _bind(c, wid, position, rows, *, force_single=False):
             (mid, entry["eid"], role),
         )
         if file:
-            c.execute("INSERT OR IGNORE INTO member_files VALUES(?,?)", (mid, file["fid"]))
+            c.execute(
+                "INSERT OR IGNORE INTO member_files VALUES(?,?)", (mid, file["fid"])
+            )
 
 
 def _member_states(c, wid):
@@ -223,43 +249,75 @@ def _member_states(c, wid):
     """,
         (wid,),
     ):
-        state = "active" if row["live"] else "removed" if row["restorable"] else "purged"
+        state = (
+            "active" if row["live"] else "removed" if row["restorable"] else "purged"
+        )
         if row["state"] == "purged" or (row["detached"] and state != "purged"):
             continue
         if row["state"] != state:
             c.execute(
                 "UPDATE work_members SET state=?,removed_at=? WHERE id=?",
-                (state, None if state == "active" else row["since"] or row["removed_at"], row["id"]),
+                (
+                    state,
+                    None if state == "active" else row["since"] or row["removed_at"],
+                    row["id"],
+                ),
             )
 
 
-def _populate(c, asset, entries, sources, records, *, legacy, copy_tags, ambiguous=False):
+def _populate(
+    c, asset, entries, sources, records, *, legacy, copy_tags, ambiguous=False
+):
     aid = asset["id"]
     wids = {r["work_id"] for r in sources if r["work_id"]}
     wid = next(iter(wids), None)
     if not sources:
-        mapped = c.execute("SELECT work_id FROM work_assets WHERE asset_id=?", (aid,)).fetchone()
+        mapped = c.execute(
+            "SELECT work_id FROM work_assets WHERE asset_id=?", (aid,)
+        ).fetchone()
         wid = mapped[0] if mapped else None
+    if len(sources) > 1:
+        # Once equivalent V1 sources may diverge on a later resync. Retain
+        # their exact edges, but never treat the resulting union as one edit.
+        source_entries = {s["sid"]: set() for s in sources}
+        for record in records:
+            source_entries[record["sid"]].add(record["eid"])
+        first = source_entries[sources[0]["sid"]]
+        ambiguous |= any(ids != first for ids in source_entries.values())
     comic = asset["media_type"] == "comic" or any(
         e["role"] in ("comic_archive", "source_page") for e in entries.values()
     )
     if (
         comic
-        and len({e["state"] for e in entries.values() if e["reason"] != "retire legacy comic archive layout"})
+        and len(
+            {
+                e["state"]
+                for e in entries.values()
+                if e["reason"] != "retire legacy comic archive layout"
+            }
+        )
         > 1
     ):
         ambiguous = True
     groups = defaultdict(list)
+    prior_groups = {}
     principal = [r for r in records if not r["companion"]]
     for r in records:
         # A companion needs a known owner. Never guess between several files.
         if comic:
             key = "whole"
         elif r["companion"] and len(principal) == 1:
-            key = principal[0]["eid"] if legacy and len(sources) > 1 else principal[0]["fid"]
+            key = (
+                principal[0]["eid"]
+                if legacy and len(sources) > 1
+                else principal[0]["fid"]
+            )
         else:
             ambiguous |= bool(r["companion"])
             key = r["eid"] if legacy and len(sources) > 1 else r["fid"]
+        mid = r["member_id"]
+        if mid and prior_groups.setdefault(mid, key) != key:
+            ambiguous = True
         groups[key].append((entries[r["eid"]], r))
     if legacy or not records:
         bound = {r["eid"] for r in records}
@@ -274,7 +332,12 @@ def _populate(c, asset, entries, sources, records, *, legacy, copy_tags, ambiguo
     before = c.total_changes
     if not wid:
         wid = _new_work(
-            c, asset, mode, ambiguous, min(e["created_at"] for e in entries.values()), copy_tags=copy_tags
+            c,
+            asset,
+            mode,
+            ambiguous,
+            min(e["created_at"] for e in entries.values()),
+            copy_tags=copy_tags,
         )
     else:
         c.execute(
@@ -308,11 +371,13 @@ def _populate(c, asset, entries, sources, records, *, legacy, copy_tags, ambiguo
     _member_states(c, wid)
     if copy_tags:
         tags = _tags(asset["metadata_json"])
-        if json.loads(c.execute("SELECT tags_json FROM works WHERE id=?", (wid,)).fetchone()[0]) != json.loads(
-            tags
-        ):
+        if json.loads(
+            c.execute("SELECT tags_json FROM works WHERE id=?", (wid,)).fetchone()[0]
+        ) != json.loads(tags):
             c.execute("UPDATE works SET tags_json=? WHERE id=?", (tags, wid))
-    live = c.execute("SELECT 1 FROM work_members WHERE work_id=? AND state='active' LIMIT 1", (wid,)).fetchone()
+    live = c.execute(
+        "SELECT 1 FROM work_members WHERE work_id=? AND state='active' LIMIT 1", (wid,)
+    ).fetchone()
     if not live and asset["removed_at"]:
         c.execute(
             "UPDATE works SET removed_at=? WHERE id=? AND removed_at IS NULL AND NOT EXISTS "
@@ -325,8 +390,16 @@ def _populate(c, asset, entries, sources, records, *, legacy, copy_tags, ambiguo
             "SELECT 1 FROM work_members WHERE work_id=? AND detached=1 LIMIT 1", (wid,)
         ).fetchone()
     ):
-        c.execute("UPDATE works SET removed_at=NULL WHERE id=? AND removed_at IS NOT NULL", (wid,))
-    if comic and not ambiguous and len(sources) == 1 and all(e["state"] == "active" for e in entries.values()):
+        c.execute(
+            "UPDATE works SET removed_at=NULL WHERE id=? AND removed_at IS NOT NULL",
+            (wid,),
+        )
+    if (
+        comic
+        and not ambiguous
+        and len(sources) == 1
+        and all(e["state"] == "active" for e in entries.values())
+    ):
         c.execute("UPDATE works SET review=0 WHERE id=? AND review=1", (wid,))
     if existing:
         if c.total_changes != before:
@@ -378,7 +451,6 @@ def _reconcile(c, aid, legacy):
             by_source[r["sid"]].append(r)
     # Keep ambiguous V1 unions readable without inventing source x file edges.
     if (legacy and not any(s["work_id"] for s in sources)) or not sources:
-        sets = {frozenset(r["eid"] for r in by_source[s["sid"]]) for s in sources}
         _populate(
             c,
             asset,
@@ -387,7 +459,6 @@ def _reconcile(c, aid, legacy):
             [r for rows in by_source.values() for r in rows],
             legacy=True,
             copy_tags=True,
-            ambiguous=len(sets) > 1,
         )
         return
     groups = defaultdict(list)
@@ -395,7 +466,16 @@ def _reconcile(c, aid, legacy):
         if source["work_id"] or source["sid"] in by_source:
             groups[source["work_id"] or source["sid"]].append(source)
     if not groups:
-        _populate(c, asset, entries, sources, [], legacy=True, copy_tags=True, ambiguous=len(sources) > 1)
+        _populate(
+            c,
+            asset,
+            entries,
+            sources,
+            [],
+            legacy=True,
+            copy_tags=True,
+            ambiguous=len(sources) > 1,
+        )
         return
     for group in groups.values():
         rows = [r for s in group for r in by_source[s["sid"]]]
@@ -404,12 +484,24 @@ def _reconcile(c, aid, legacy):
             bound = entries
         if not bound:
             continue
-        _populate(c, asset, bound, group, rows, legacy=len(group) > 1 or not rows, copy_tags=len(groups) == 1)
+        _populate(
+            c,
+            asset,
+            bound,
+            group,
+            rows,
+            legacy=len(group) > 1 or not rows,
+            copy_tags=len(groups) == 1,
+        )
     if len(groups) == 1:
         # Keep provenance even for alternate sources that have no downloaded files.
-        row = c.execute("SELECT work_id FROM work_assets WHERE asset_id=? LIMIT 1", (aid,)).fetchone()
+        row = c.execute(
+            "SELECT work_id FROM work_assets WHERE asset_id=? LIMIT 1", (aid,)
+        ).fetchone()
         if row:
-            _link(c, row[0], (s["sid"] for s in sources if s["sid"] not in by_source), aid)
+            _link(
+                c, row[0], (s["sid"] for s in sources if s["sid"] not in by_source), aid
+            )
 
 
 def _seed_singles(c: sqlite3.Connection, size: int) -> int:
@@ -455,7 +547,9 @@ def _seed_singles(c: sqlite3.Connection, size: int) -> int:
                      SELECT mid,wid,0,'active',created FROM temp.work_seed""")
         c.execute("INSERT INTO member_entries SELECT mid,eid,role FROM temp.work_seed")
         c.execute("INSERT INTO member_files SELECT mid,fid FROM temp.work_seed")
-        c.execute("DELETE FROM work_pending WHERE asset_id IN (SELECT aid FROM temp.work_seed)")
+        c.execute(
+            "DELETE FROM work_pending WHERE asset_id IN (SELECT aid FROM temp.work_seed)"
+        )
     return count
 
 
@@ -463,17 +557,23 @@ def drain(c: sqlite3.Connection, *, batch_size: int = 512) -> int:
     if batch_size < 1:
         raise ValueError("Invalid migration batch size")
     count = 0
-    bulk = batch_size >= 128 and c.execute("SELECT 1 FROM work_pending LIMIT 1 OFFSET 127").fetchone()
+    bulk = (
+        batch_size >= 128
+        and c.execute("SELECT 1 FROM work_pending LIMIT 1 OFFSET 127").fetchone()
+    )
     if bulk:
         c.execute("PRAGMA cache_size=-16384")
         c.create_function("legacy_tags", 1, _tags)
-        c.execute("CREATE TEMP TABLE IF NOT EXISTS work_seed(aid,wid,mid,eid,fid,role,created,tags)")
+        c.execute(
+            "CREATE TEMP TABLE IF NOT EXISTS work_seed(aid,wid,mid,eid,fid,role,created,tags)"
+        )
     while c.execute("SELECT 1 FROM work_pending LIMIT 1").fetchone():
         c.execute("BEGIN IMMEDIATE")
         try:
             seeded = _seed_singles(c, batch_size) if bulk else 0
             batch = c.execute(
-                "SELECT asset_id,legacy FROM work_pending ORDER BY rowid LIMIT ?", (batch_size - seeded,)
+                "SELECT asset_id,legacy FROM work_pending ORDER BY rowid LIMIT ?",
+                (batch_size - seeded,),
             ).fetchall()
             for aid, legacy in batch:
                 _reconcile(c, aid, legacy)
@@ -492,12 +592,18 @@ def sync_pending(db_path: Path) -> int:
 
 
 def guard_legacy(
-    c: sqlite3.Connection, *, entry_id: str | None = None, asset_id: str | None = None, restore: bool = False
+    c: sqlite3.Connection,
+    *,
+    entry_id: str | None = None,
+    asset_id: str | None = None,
+    restore: bool = False,
 ) -> None:
     """An old unscoped command may only affect one unambiguous management unit."""
     if not db._table_exists(c, "work_operations"):
         return
-    if c.execute("SELECT 1 FROM work_operations WHERE result_json IS NULL LIMIT 1").fetchone():
+    if c.execute(
+        "SELECT 1 FROM work_operations WHERE result_json IS NULL LIMIT 1"
+    ).fetchone():
         raise ValueError("operation_pending")
     if entry_id:
         scopes = c.execute(
@@ -506,7 +612,7 @@ def guard_legacy(
                    (SELECT COUNT(*) FROM member_entries me WHERE me.member_id=m.id AND me.role!='retired') AS files
             FROM member_entries r
             JOIN work_members m ON m.id=r.member_id JOIN works w ON w.id=m.work_id
-            WHERE r.entry_id=? AND r.role!='retired'
+            WHERE r.entry_id=?
         """,
             (entry_id,),
         ).fetchall()
@@ -514,7 +620,7 @@ def guard_legacy(
             s["review"]
             or s["detached"]
             or s["files"] > 1
-            or s["role"] in ("comic_archive", "source_page", "companion")
+            or s["role"] in ("comic_archive", "source_page", "companion", "retired")
             for s in scopes
         ):
             raise ValueError("scope_conflict")
@@ -529,14 +635,19 @@ def guard_legacy(
             """
             SELECT 1 FROM work_assets a JOIN work_members m ON m.work_id=a.work_id
             JOIN member_entries r ON r.member_id=m.id
-            WHERE a.asset_id=? AND ((m.detached=1 AND m.state='removed') OR r.role='retired') LIMIT 1
+            WHERE a.asset_id=? AND (m.detached=1 OR r.role='retired') LIMIT 1
         """,
             (asset_id,),
         ).fetchone():
             raise ValueError("scope_conflict")
         if len(scopes) == 1 and scopes[0]["review"] and restore:
             wid = scopes[0]["id"]
-            if c.execute("SELECT COUNT(*) FROM work_sources WHERE work_id=?", (wid,)).fetchone()[0] == 1:
+            if (
+                c.execute(
+                    "SELECT COUNT(*) FROM work_sources WHERE work_id=?", (wid,)
+                ).fetchone()[0]
+                == 1
+            ):
                 return  # Explicit legacy restore can repair a single partially removed comic.
         if len(scopes) > 1 or any(s["review"] for s in scopes):
             raise ValueError("scope_conflict")

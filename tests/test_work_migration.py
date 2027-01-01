@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from mediagent.core import db, library_content, work_migration, works
+from mediagent.core import db, library_content, work_actions, work_migration, works
 from tests import test_asset_identity
 from tests.benchmark_catalog import seed
 
@@ -61,7 +61,9 @@ class WorkMigrationTests(unittest.TestCase):
         for i in range(3):
             self.add(f"s{i}", "photo", str(i).encode())
         legacy(self.path)
-        before = self.rows("SELECT id,local_path,state FROM library_entries ORDER BY id")
+        before = self.rows(
+            "SELECT id,local_path,state FROM library_entries ORDER BY id"
+        )
         self.assertTrue(work_migration.inspect(self.path)["requires_upgrade"])
         self.assertEqual(db.get_schema_version(self.path), "19")
         with patch.object(work_migration, "verify", side_effect=ValueError("stop")):
@@ -75,8 +77,13 @@ class WorkMigrationTests(unittest.TestCase):
         self.assertTrue(db.initialize_database(self.path)["migrated"])
         self.assertFalse(db.initialize_database(self.path)["migrated"])
         self.assertEqual(works.sync_pending(self.path), 0)
-        self.assertEqual(mapped, self.rows("SELECT id,work_id FROM work_members ORDER BY id"))
-        self.assertEqual(before, self.rows("SELECT id,local_path,state FROM library_entries ORDER BY id"))
+        self.assertEqual(
+            mapped, self.rows("SELECT id,work_id FROM work_members ORDER BY id")
+        )
+        self.assertEqual(
+            before,
+            self.rows("SELECT id,local_path,state FROM library_entries ORDER BY id"),
+        )
         self.assertTrue(all(Path(row[1]).is_file() for row in before))
 
     def test_ambiguous_union_is_preserved_with_exact_edges(self):
@@ -97,9 +104,133 @@ class WorkMigrationTests(unittest.TestCase):
         """)
         )
 
+    def test_migrated_shared_slot_that_diverges_keeps_both_sources_and_blocks_removal(
+        self,
+    ):
+        self.add("A", "first", b"x")
+        self.add("B", "first", b"x")
+        legacy(self.path)
+        db.initialize_database(self.path)
+        self.assertEqual(self.rows("SELECT mode,review FROM works"), [("whole", 0)])
+        links = self.rows("SELECT * FROM member_files ORDER BY media_file_id")
+        self.assertEqual(len(links), 2)
+        member = links[0][0]
+        self.assertEqual(member, links[1][0])
+
+        # Repoint the first slot to newly adopted bytes without touching B's file.
+        updated = self.add("A", "replacement", b"y")
+        with db.connect(self.path) as c:
+            c.execute(
+                "UPDATE media_files SET library_entry_id=? WHERE id=?",
+                (updated["entry_id"], links[0][1]),
+            )
+            c.execute("DELETE FROM media_files WHERE file_key='replacement'")
+        works.sync_pending(self.path)
+        self.assertEqual(self.rows("SELECT mode,review FROM works"), [("parts", 1)])
+        self.assertEqual(
+            links, self.rows("SELECT * FROM member_files ORDER BY media_file_id")
+        )
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM work_sources"), [(2,)])
+        self.assertEqual(
+            self.rows("SELECT COUNT(*) FROM member_entries WHERE role='original'"),
+            [(2,)],
+        )
+        wid, revision = self.rows("SELECT id,revision FROM works")[0]
+        target = {
+            "work_id": wid,
+            "scope": "members",
+            "member_ids": [member],
+            "expected_revision": revision,
+        }
+        with self.assertRaisesRegex(ValueError, "needs_review"):
+            work_actions.execute(
+                self.path,
+                library_root=self.root,
+                operation_id="unsafe",
+                action="remove",
+                targets=[target],
+            )
+        self.assertEqual(
+            self.rows("SELECT COUNT(*) FROM library_entries WHERE state='active'"),
+            [(2,)],
+        )
+
+    def test_alternate_source_gains_a_distinct_entry_after_migration(self):
+        self.add("A", "first", b"x")
+        self.add("B", "first", b"x")
+        legacy(self.path)
+        db.initialize_database(self.path)
+        self.add("A", "second", b"y")
+        works.sync_pending(self.path)
+        self.assertEqual(self.rows("SELECT mode,review FROM works"), [("parts", 1)])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM member_files"), [(3,)])
+
+    def test_one_member_cannot_silently_become_two_management_groups(self):
+        self.add("A", "first", b"x")
+        self.add("A", "second", b"y")
+        legacy(self.path)
+        with db.connect(self.path) as c:
+            c.execute(
+                "UPDATE media_files SET mime_type='text/vtt' WHERE file_key='second'"
+            )
+        db.initialize_database(self.path)
+        self.assertEqual(self.rows("SELECT mode,review FROM works"), [("whole", 0)])
+        with db.connect(self.path) as c:
+            c.execute(
+                "UPDATE media_files SET mime_type='image/jpeg' WHERE file_key='second'"
+            )
+        works.sync_pending(self.path)
+        self.assertEqual(self.rows("SELECT mode,review FROM works"), [("parts", 1)])
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM member_files"), [(2,)])
+
+    def test_late_file_link_reuses_entry_only_member_once(self):
+        entry = self.add("A", "first", b"x")["entry_id"]
+        legacy(self.path)
+        with db.connect(self.path) as c:
+            c.execute("UPDATE media_files SET library_entry_id=NULL")
+        db.initialize_database(self.path)
+        members = self.rows("SELECT id FROM work_members")
+        self.assertEqual(len(members), 1)
+        self.assertEqual(self.rows("SELECT * FROM member_files"), [])
+        with db.connect(self.path) as c:
+            c.execute("UPDATE media_files SET library_entry_id=?", (entry,))
+        works.sync_pending(self.path)
+        self.assertEqual(self.rows("SELECT id FROM work_members"), members)
+        self.assertEqual(self.rows("SELECT member_id FROM member_files"), members)
+        self.add("A", "second", b"x")
+        works.sync_pending(self.path)
+        self.assertEqual(
+            self.rows("SELECT COUNT(DISTINCT member_id) FROM member_files"), [(2,)]
+        )
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM work_members"), [(2,)])
+        self.assertEqual(self.rows("SELECT mode,review FROM works"), [("parts", 0)])
+
+    def test_legacy_commands_cannot_target_retired_or_detached_entries(self):
+        item = self.add("A", "first", b"x")
+        works.sync_pending(self.path)
+        with db.connect(self.path) as c:
+            for state, role in (
+                ("active", "retired"),
+                ("removed", "original"),
+                ("purged", "original"),
+            ):
+                c.execute("UPDATE member_entries SET role=?", (role,))
+                c.execute(
+                    "UPDATE work_members SET state=?,detached=?",
+                    (state, int(state != "active")),
+                )
+                for key in ("entry_id", "asset_id"):
+                    with (
+                        self.subTest(state=state, key=key),
+                        self.assertRaisesRegex(ValueError, "scope_conflict"),
+                    ):
+                        works.guard_legacy(c, **{key: item[key]}, restore=True)
+
     def test_removed_asset_keeps_history_and_no_new_files(self):
         original = self.add("A", "first", b"private")
-        library_content.remove_entry(self.path, entry_id=original["entry_id"], library_root=self.root)
+        library_content.remove_entry(
+            self.path, entry_id=original["entry_id"], library_root=self.root
+        )
         legacy(self.path)
         history = self.rows("SELECT id,state FROM library_operations")
         db.initialize_database(self.path)
@@ -107,7 +238,9 @@ class WorkMigrationTests(unittest.TestCase):
         self.assertEqual(history, self.rows("SELECT id,state FROM library_operations"))
         self.assertFalse((self.root / "A-first.jpg").exists())
 
-    def test_pending_legacy_operation_and_future_schema_are_refused_before_writing(self):
+    def test_pending_legacy_operation_and_future_schema_are_refused_before_writing(
+        self,
+    ):
         self.add("A", "first", b"x")
         legacy(self.path)
         with db.connect(self.path) as c:

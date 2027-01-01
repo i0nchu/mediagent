@@ -53,6 +53,10 @@ def snapshot(source: Path, target: Path) -> None:
     with closing(sqlite3.connect(source.absolute().as_uri() + "?mode=ro", uri=True)) as c:
         c.row_factory = sqlite3.Row
         _check(c)
+        for suffix in ("-wal", "-shm", "-journal"):
+            sidecar = target.with_name(target.name + suffix)
+            if sidecar.exists() or sidecar.is_symlink():
+                raise ValueError("Destination has existing SQLite sidecar files.")
         with target.open("xb"):
             pass
         target.chmod(0o600)
@@ -89,6 +93,14 @@ def verify(c: sqlite3.Connection) -> None:
         LIMIT 1
     """).fetchone():
         raise ValueError("Unmapped legacy representation")
+    if c.execute("""
+        SELECT 1 FROM asset_sources s
+        JOIN assets a ON a.id=s.asset_id AND a.state!='merged'
+        WHERE EXISTS (SELECT 1 FROM asset_representations r WHERE r.asset_id=s.asset_id)
+            AND NOT EXISTS (SELECT 1 FROM work_sources ws WHERE ws.media_item_id=s.media_item_id)
+        LIMIT 1
+    """).fetchone():
+        raise ValueError("Unmapped legacy source")
     if c.execute("""
         SELECT 1 FROM work_members m JOIN member_entries e ON e.member_id=m.id
         JOIN library_entries l ON l.id=e.entry_id WHERE e.role!='retired'
