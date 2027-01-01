@@ -21,9 +21,7 @@ function pager(page, total, size) {
     <button data-page="${page + 1}" aria-label="下一頁" ${(page+1)*size >= total ? "disabled" : ""}>${icon("right")}</button>`;
 }
 function updateFilters() {
-  for (const b of $$("#asset-type-seg button")) {
-    b.setAttribute("aria-pressed",String(b.dataset.value === state.kind));
-  }
+  setActive($("#asset-type-seg"),$("#asset-type-seg [data-value='" + state.kind + "']"));
   const changed = state.origin || $("#sort").value !== "newest";
   $("#filter").classList.toggle("active",Boolean(changed));
   const note = $("#filter-note");
@@ -59,15 +57,18 @@ async function loadLibrary(signal) {
       const kind = b.dataset.value;
       b.hidden = kind && kind !== "liked" && state.kind !== kind && !data.facets.media_types.includes(kind);
     }
-    $("#total").textContent = data.total.toLocaleString();
+    showCount($("#total"),data.total);
     $("#pages").innerHTML = pager(state.page, data.total, pageSize);
     renderItems();
   };
 }
 function setLayout(layout) {
+  for (const group of [$("#views"),$("#layout")]) {
+    setActive(group,group.querySelector(`[data-layout="${layout}"]`));
+  }
   state.layout = layout;
   $("#assets").className = layout;
-  for (const b of $$("[data-layout]")) b.setAttribute("aria-pressed",String(b.dataset.layout === layout));
+  $("#assets").classList.toggle("selecting",state.selecting);
 }
 function syncSelection(tile) {
   $("#multi").disabled = !state.items.length;
@@ -75,7 +76,7 @@ function syncSelection(tile) {
   $("#batch").hidden = !state.selecting;
   $("#assets").classList.toggle("selecting",state.selecting);
   const count = state.selected.size;
-  $("#selected").textContent = `已選 ${count} 筆`;
+  showCount($("#selected b"),count);
   $("#choose-all").textContent = count === state.items.length ? "全部取消" : "全選本頁";
   $("#batch-tags").hidden = removed();
   $("#batch input").disabled = removed();
@@ -113,7 +114,9 @@ function makeTile(item) {
         ${item.thumbnail_url ? `<img loading="lazy" decoding="async" alt="" src="${esc(item.thumbnail_url)}">` : ""}
         ${type !== "image" ? `<em>${icon(type)}${kinds[type]}</em>` : ""}
       </span>
-      <span class="caption"><span class="name"></span><span class="sub"></span></span>
+      <span class="caption"><span class="name"></span><span class="sub"></span>
+        <span class="feature-info"></span>
+      </span>
       <span class="check">${icon("check")}</span>
     </button>
     ${removed() ? "" : `<button class="icon like" aria-label="收藏">${icon("heart")}</button>`}`;
@@ -124,11 +127,23 @@ function paintTile(tile,item,index) {
   button.dataset.item = index;
   button.setAttribute("aria-label",item.filename);
   const name = tile.querySelector(".name");
-  if (name.textContent !== item.filename) name.textContent = item.filename;
+  if (name.textContent !== item.filename) {
+    const ext = /\.[a-z0-9]{1,8}$/i.exec(item.filename);
+    if (ext?.index) {
+      const suffix = document.createElement("span");
+      suffix.className = "suffix";
+      suffix.textContent = ext[0];
+      name.replaceChildren(item.filename.slice(0,ext.index),suffix);
+    } else name.textContent = item.filename;
+  }
+  const tags = item.tags.filter(t => !/^(source|type):/i.test(t) && t !== favorite);
   const sub = [item.platform === "local" ? "本機" : item.platform, bytes(item.size_bytes), date(item.created_at),
-    ...item.tags.filter(t => !/^(source|type):/i.test(t) && t !== favorite).slice(0,3)].join(" · ");
+    ...tags.slice(0,3)].join(" · ");
   const details = tile.querySelector(".sub");
   if (details.textContent !== sub) details.textContent = sub;
+  const feature = tile.querySelector(".feature-info");
+  const info = index === 0 ? (tags.length ? tags.slice(0,3) : [kinds[item.media_type],bytes(item.size_bytes)]).join("  ·  ") : "";
+  if (feature.textContent !== info) feature.textContent = info;
   const heart = tile.querySelector(".like");
   if (heart) {
     heart.setAttribute("aria-pressed",String(liked(item)));
@@ -141,6 +156,9 @@ function renderItems() {
   if (!state.items.length) { endSelection(); el.innerHTML = libraryEmpty(); }
   else {
     el.querySelector(".empty")?.remove();
+    const changed = state.items.length !== el.childElementCount ||
+      state.items.some((item,i) => el.children[i].dataset.key !== item.item_key);
+    const before = changed && galleryPositions();
     const keep = new Set(state.items.map(a => a.item_key));
     const tiles = new Map();
     for (const tile of Array.from(el.children)) {
@@ -153,6 +171,7 @@ function renderItems() {
       if (el.children[index] !== tile) el.insertBefore(tile,el.children[index] || null);
     });
     for (const key of state.selected) if (!keep.has(key)) state.selected.delete(key);
+    if (changed) settleGallery(before);
   }
   syncSelection();
 }
@@ -181,6 +200,10 @@ $("#assets").onkeydown = e => {
   const b = e.target.closest("[data-item]");
   if (!b || e.altKey || e.ctrlKey || e.metaKey || !e.key.startsWith("Arrow")) return;
   const el = $("#assets");
+  if (state.layout === "mosaic") {
+    e.preventDefault();
+    return focusNeighbor(b,e.key);
+  }
   const cols = state.layout === "list" ? 1 : Number(getComputedStyle(el).getPropertyValue("--cols"));
   const offset = {ArrowUp:-cols,ArrowDown:cols,ArrowLeft:-1,ArrowRight:1}[e.key];
   e.preventDefault();
@@ -210,17 +233,20 @@ window.addEventListener("resize",() => { if ($("#filters").matches(":popover-ope
 $("#layout").onclick = $("#views").onclick = e => {
   const layout = e.target.closest("button")?.dataset.layout;
   if (!layout) return;
-  setLayout(layout);
-  $("#assets").classList.toggle("selecting",state.selecting);
+  if (layout !== state.layout) {
+    const before = galleryPositions(layout);
+    setLayout(layout);
+    window.scrollTo(0,0);
+    settleGallery(before);
+  } else window.scrollTo(0,0);
   preference("layout",layout);
   if ($("#filters").matches(":popover-open")) {
     $("#filters").hidePopover();
     $("#filter").focus();
   }
-  window.scrollTo(0,0);
 };
 const savedLayout = preference("layout");
-setLayout(["compact","list"].includes(savedLayout) ? savedLayout : "grid");
+setLayout(["compact","list","grid"].includes(savedLayout) ? savedLayout : "mosaic");
 $("#choose-all").onclick = () => {
   state.anchor = null;
   state.selected = state.selected.size === state.items.length ? new Set() : new Set(state.items.map(a => a.item_key));
@@ -275,13 +301,14 @@ function disposePlayer() {
   }
   $("#player").replaceChildren();
 }
-function showItem(index) {
+function showItem(index,direction = 0) {
   const a = state.items[index];
   if (!a) return;
+  stopPreviewMotion();
   state.index = index;
   preview.querySelector(".error")?.remove();
   const player = $("#player");
-  zoom(false);
+  if (player.classList.contains("zoomed")) zoom(false);
   $("#zoom").hidden = removed() || a.preview_kind !== "image";
   const url = esc(a.media_url);
   disposePlayer();
@@ -292,6 +319,12 @@ function showItem(index) {
   else if (a.preview_kind === "comic" && a.thumbnail_url) player.innerHTML = `<img alt="漫畫封面" src="${esc(a.thumbnail_url)}">`;
   else player.textContent = "此格式請下載後開啟";
   const media = player.firstElementChild;
+  // Keep the current frame visible while the full-size image arrives, even during a swipe.
+  const thumb = $("#assets").children[index]?.querySelector(".thumb img");
+  if (media?.matches("img") && !media.complete && thumb?.naturalWidth && thumb.currentSrc !== media.src) {
+    media.style.backgroundImage = `url(${JSON.stringify(thumb.currentSrc)})`;
+    media.onload = () => { media.style.backgroundImage = ""; };
+  }
   if (media) media.onerror = () => {
     if (player.firstElementChild !== media) return;
     disposePlayback();
@@ -316,7 +349,11 @@ function showItem(index) {
     `<a class="btn primary" href="${url}${url.includes("?") ? "&" : "?"}download=1">${icon("download")}下載原檔</a>
      <button class="danger">${icon("trash")}移除</button>`;
   hideHint();
-  if (!preview.open) preview.showModal();
+  const opening = !preview.open;
+  if (opening) preview.showModal();
+  updateReel(index,opening);
+  if (opening) expandPreview(index);
+  else slidePreview(media,direction);
   $(".details").scrollTop = 0;
 }
 const editing = new Set();
@@ -352,6 +389,10 @@ async function editTags(a,changes,optimistic) {
   if (!preview.open && libraryView() && (state.kind === "liked" || state.query)) await refresh(true);
 }
 function toggleLike(a) {
+  if (!editing.has(a.asset_id) && !liked(a)) {
+    const heart = preview.open ? $("#love") : $("#assets").children[state.items.indexOf(a)]?.querySelector(".like");
+    if (heart) pulseFavorite(heart);
+  }
   return liked(a) ? editTags(a,{remove:[favorite]},a.tags.filter(t => t !== favorite)) :
     editTags(a,{add:[favorite]},[...a.tags,favorite]);
 }
@@ -378,7 +419,6 @@ function zoom(on) {
 }
 $("#zoom").onclick = () => zoom(!$("#player").classList.contains("zoomed"));
 const stage = $("#player");
-const lessMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let drag, neighbor, swipeFrame, swipeX = 0, didDrag = false;
 function clearSwipe() {
   cancelAnimationFrame(swipeFrame);
@@ -502,8 +542,9 @@ $("#file-actions").onclick = e => {
     await refresh();
   },e.target.closest("button"));
 };
-async function move(delta) {
+async function move(delta,slide) {
   if (preview.inert) return;
+  const fromReel = reel.contains(document.activeElement);
   let index = state.index + delta;
   if (index < 0 || index >= state.items.length) {
     const previous = state.page;
@@ -511,17 +552,27 @@ async function move(delta) {
     state.page += delta;
     preview.inert = true;
     try { await refresh(true); } catch (e) { state.page = previous; throw e; }
-    finally { preview.inert = false; }
+    finally {
+      preview.inert = false;
+      if (fromReel && state.page === previous && preview.open && !curtain.open)
+        reel.querySelector("[aria-current]")?.focus({preventScroll:true});
+    }
     if (!state.items.length || state.page === previous) { preview.close(); return; }
     index = delta < 0 ? state.items.length - 1 : 0;
   }
-  if (preview.open) showItem(index);
+  if (preview.open) {
+    showItem(index,slide ? delta : 0);
+    if (fromReel && !curtain.open && !reel.contains(document.activeElement))
+      (reel.querySelector("[aria-current]") || $("#asset-lightbox [data-close]")).focus({preventScroll:true});
+  }
 }
-$("#prev").onclick = () => run(() => move(-1));
-$("#next").onclick = () => run(() => move(1));
+// Swipes and keyboard shortcuts already dispatch these clicks programmatically.
+$("#prev").onclick = event => run(() => move(-1,event.isTrusted));
+$("#next").onclick = event => run(() => move(1,event.isTrusted));
 preview.onclose = () => {
   if (preview.open) return;
   disposePlayer();
+  clearReel();
   if (state.authenticated && libraryView()) {
     const item = $(`[data-item="${state.index}"]`);
     item?.focus({preventScroll:true});

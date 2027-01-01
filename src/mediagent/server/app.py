@@ -233,7 +233,7 @@ def create_app(
         response = protocol.representation(request, HTML_BYTES, HTML_GZIP, HTML_ETAG, html=True)
         response.headers["Content-Security-Policy"] = auth.SECURITY_HEADERS["Content-Security-Policy"].replace(
             "script-src 'self' 'unsafe-inline'", f"script-src 'sha256-{SCRIPT_HASH}'"
-        )
+        ) + "; font-src data:"
         return response
 
     @app.post("/api/auth/session")

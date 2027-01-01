@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#ffffff">
+  <meta name="theme-color" content="#101114">
   <title>Mediagent · 媒體庫</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 36'%3E%3Cg fill='none' stroke-width='8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 28 14 7 23 28' stroke='%23194afb'/%3E%3Cpath d='M17 28 26 7 35 28' stroke='%237799ff'/%3E%3C/g%3E%3C/svg%3E">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,{{brand}}">
   <style>/* styles */</style>
 </head>
 <body>
@@ -14,10 +14,7 @@
   <header>
     <div class="brand-row">
       <a class="brand" href="#library" aria-label="Mediagent 媒體庫">
-        <svg viewBox="0 0 40 36" width="30" height="28" aria-hidden="true">
-          <path class="mark-back" d="M1 26 10 6a4 4 0 0 1 7.4.2L24 22l-4 9-6.4-14.9L8.5 29A4 4 0 1 1 1 26Z"/>
-          <path class="mark-front" d="M13 25.5 21.8 6a4 4 0 0 1 7.4 0L38 25.5a4 4 0 1 1-7.4 3.2l-5.1-12-5.1 12a4 4 0 1 1-7.4-3.2Z"/>
-        </svg>
+        <img alt="" width="32" height="32" src="data:image/svg+xml;base64,{{brand}}">
         <span>Mediagent</span>
       </a>
       <button id="rail" class="icon" data-icon="rail" aria-label="精簡側欄" data-tip="精簡側欄" aria-pressed="false"></button>
@@ -62,6 +59,7 @@
           <button class="icon" id="multi" data-tip="多選" data-icon="select" aria-label="多選" aria-pressed="false"><span>多選</span></button>
           <button class="icon" data-icon="tune" id="filter" data-tip="篩選與排序" aria-label="篩選與排序" popovertarget="filters"><span>篩選</span></button>
           <div id="views" class="segment" role="group" aria-label="顯示方式">
+            <button data-layout="mosaic" data-icon="mosaic" data-tip="展映" aria-label="展映"></button>
             <button data-layout="grid" data-icon="grid" data-tip="網格" aria-label="網格"></button>
             <button data-layout="compact" data-icon="compact" data-tip="緊密" aria-label="緊密"></button>
             <button data-layout="list" data-icon="list" data-tip="清單" aria-label="清單"></button>
@@ -75,6 +73,7 @@
             </label>
             <label>來源<select id="asset-platform-filter"><option value="">全部來源</option></select></label>
             <div id="layout" class="segment" role="group" aria-label="顯示方式">
+              <button data-layout="mosaic" data-icon="mosaic">展映</button>
               <button data-layout="grid" data-icon="grid">網格</button>
               <button data-layout="compact" data-icon="compact">緊密</button>
               <button data-layout="list" data-icon="list">清單</button>
@@ -89,7 +88,7 @@
     <section id="library" aria-label="媒體檔案">
       <div id="filter-note" hidden></div>
       <form id="batch" hidden>
-        <span id="selected" aria-live="polite"></span>
+        <span id="selected" aria-live="polite">已選 <b>0</b> 筆</span>
         <button type="button" id="choose-all">全選本頁</button>
         <div id="batch-tags"><input autocomplete="off" enterkeyhint="done" placeholder="輸入標籤" aria-label="批次標籤" maxlength="80" required><button data-icon="tag">加標籤</button></div>
         <button type="button" id="batch-change"></button>
@@ -165,6 +164,7 @@
   <dialog id="asset-lightbox" aria-labelledby="file-title">
     <div class="preview">
       <div id="player"></div>
+      <div id="reel" role="group" aria-label="本頁預覽" hidden></div>
       <button id="zoom" class="icon" data-icon="zoom" aria-label="放大圖片" data-tip="切換縮放 (Z)" aria-pressed="false"></button>
       <button id="prev" data-tip="上一筆 (←)" class="icon" data-icon="left" aria-label="上一筆"></button>
       <button id="next" data-tip="下一筆 (→)" class="icon" data-icon="right" aria-label="下一筆"></button>

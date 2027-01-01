@@ -75,6 +75,13 @@ class WebUITests(unittest.TestCase):
                 script, = re.findall(r"<script>(.*?)</script>", html, re.S)
                 digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
                 self.assertIn(f"script-src 'sha256-{digest}'", page.headers["content-security-policy"])
+                self.assertIn("font-src data:", page.headers["content-security-policy"])
+                font, = re.findall(r"data:font/woff2;base64,([a-zA-Z0-9+/=]+)", html)
+                self.assertEqual(base64.b64decode(font, validate=True)[:4], b"wOF2")
+                marks = re.findall(r"data:image/svg\+xml;base64,([a-zA-Z0-9+/=]+)", html)
+                self.assertEqual(len(marks), 2)
+                self.assertEqual(marks[0], marks[1])
+                self.assertIn(b"<svg ", base64.b64decode(marks[0], validate=True))
                 self.assertNotIn("onerror=", html)
                 markup = html.split("<script>")[0]
                 identifiers = re.findall(r' id="([\w-]+)"', markup)
@@ -95,7 +102,7 @@ class WebUITests(unittest.TestCase):
             self.assertIn(target, identifiers)
         for group in ("views", "layout"):
             buttons = markup.split(f'id="{group}"')[1].split("</div>")[0]
-            self.assertEqual(re.findall(r'data-layout="(\w+)"', buttons), ["grid", "compact", "list"])
+            self.assertEqual(re.findall(r'data-layout="(\w+)"', buttons), ["mosaic", "grid", "compact", "list"])
         for button in re.findall(r"<button[^>]*></button>", markup):
             # Confirmation and batch labels depend on the current operation.
             if 'value="ok"' not in button and 'id="batch-change"' not in button:

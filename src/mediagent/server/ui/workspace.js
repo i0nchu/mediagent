@@ -13,10 +13,10 @@ const paths = {
   warning:"M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0ZM12 7.5V13m0 3.5v-.1",
   lock:"M7 10V7a5 5 0 0 1 10 0v3M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Zm6 4v3",
   external:"M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6M15 3h6v6m0-6-10 10",
-  rail:"M5 3.5h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2ZM9 4v16",
-  photos:"M3 16V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 15l6-6 6 6 3-3 3 3M15 8h.1M7 21h10",
-  heart:"M12 21C10 19 2 14 2 8a5.5 5.5 0 0 1 10-3 5.5 5.5 0 0 1 10 3c0 6-8 11-10 13Z",
-  tune:"M3 7h9m4 0h5M3 17h4m4 0h10M16 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M11 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0",
+  rail:"M7 3.5h10A4 4 0 0 1 21 7.5v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4v-9a4 4 0 0 1 4-4Zm2 0v17",
+  photos:"M6.5 3.5h11A3.5 3.5 0 0 1 21 7v8a3.5 3.5 0 0 1-3.5 3.5h-11A3.5 3.5 0 0 1 3 15V7a3.5 3.5 0 0 1 3.5-3.5ZM3 14l4.3-4.3a1.7 1.7 0 0 1 2.4 0l5.2 5.2m-1.5-1.5 2.3-2.2a1.8 1.8 0 0 1 2.5 0l2.8 2.9M15.6 7.5h.15M7 21.5h10",
+  heart:"M12 20.8S2.3 15.1 2.3 8.7C2.3 3.2 8.6 1.5 12 6c3.4-4.5 9.7-2.8 9.7 2.7 0 6.4-9.7 12.1-9.7 12.1Z",
+  tune:"M3 7h3.5m5 0H21M3 17h9.5m5 0H21M11.5 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Zm6 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z",
   gear:"M9 4l.6-2h4.8l.6 2 2.2 1.3 2.2-.3 2.4 4.1-1.6 1.6v2.6l1.6 1.6-2.4 4.1-2.2-.3L15 20l-.6 2H9.6L9 20l-2.2-1.3-2.2.3-2.4-4.1 1.6-1.6v-2.6L2.2 9.1 4.6 5l2.2.3ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
   hide:"M3 3l18 18M9 5.5Q17 3 22 12l-3 4M6 7q-3 2-4 5 5 9 14 6M9 9a4 4 0 0 0 6 6",
   zoomOut:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6M7 10h6",
@@ -24,28 +24,28 @@ const paths = {
   compact:"M3 3h3v3H3zM10.5 3h3v3h-3zM18 3h3v3h-3zM3 10.5h3v3H3zM10.5 10.5h3v3h-3zM18 10.5h3v3h-3zM3 18h3v3H3zM10.5 18h3v3h-3zM18 18h3v3h-3z",
   sun:"M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4",
   moon:"M21 14A9 9 0 0 1 10 3 9 9 0 1 0 21 14Z",
-  grid:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
-  list:"M3 5h1m4 0h13M3 12h1m4 0h13M3 19h1m4 0h13",
-  download:"M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
-  rss:"M4 4a16 16 0 0 1 16 16M4 10a10 10 0 0 1 10 10 M6 18a1 1 0 1 1-2 0 1 1 0 1 1 2 0",
-  trash:"M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15M10 10v7m4-7v7",
-  plug:"M9 3v5m6-5v5M6 8h12v4a6 6 0 0 1-12 0zM12 18v3",
-  settings:"M3 7h5m4 0h9M3 17h9m4 0h5M8 5h4v4H8zM12 15h4v4h-4z",
+  mosaic:"M5 4h6v16H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM15 4h4a2 2 0 0 1 2 2v4h-6ZM15 14h6v4a2 2 0 0 1-2 2h-4Z",
+  grid:"M5 3h3q2 0 2 2v3q0 2-2 2H5Q3 10 3 8V5q0-2 2-2Zm11 0h3q2 0 2 2v3q0 2-2 2h-3q-2 0-2-2V5q0-2 2-2ZM5 14h3q2 0 2 2v3q0 2-2 2H5q-2 0-2-2v-3q0-2 2-2Zm11 0h3q2 0 2 2v3q0 2-2 2h-3q-2 0-2-2v-3q0-2 2-2Z",
+  list:"M4 5h.4M9 5h11M4 12h.4M9 12h11M4 19h.4M9 19h11",
+  download:"M12 3v12m-4.5-4.5L12 15l4.5-4.5M3.5 14v3a3.5 3.5 0 0 0 3.5 3.5h10a3.5 3.5 0 0 0 3.5-3.5v-3",
+  rss:"M12 14a2 2 0 1 1 0-4 2 2 0 0 1 0 4Zm-4.3 2.3a6 6 0 0 1 0-8.6m8.6 0a6 6 0 0 1 0 8.6M5 19a10 10 0 0 1 0-14m14 0a10 10 0 0 1 0 14",
+  trash:"M3.5 6.5h17M9 6V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v1M5.5 7l.8 11a3 3 0 0 0 3 3h5.4a3 3 0 0 0 3-3l.8-11M10 11v5m4-5v5",
+  plug:"M12 2.5 21.5 8 12 13.5 2.5 8 12 2.5ZM3 12l9 5.3 9-5.3M3 16l9 5.3 9-5.3",
   plus:"M12 4v16M4 12h16", close:"M5 5l14 14M5 19 19 5",
   left:"M15 5l-7 7 7 7", right:"M9 5l7 7-7 7",
-  search:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
-  check:"M4 12l5 5 11-11", select:"M7 3.5h10A3.5 3.5 0 0 1 20.5 7v10a3.5 3.5 0 0 1-3.5 3.5H7A3.5 3.5 0 0 1 3.5 17V7A3.5 3.5 0 0 1 7 3.5Zm1 8.5 3 3 5-6",
-  tag:"M4 4h9l8 8-9 9-8-8zM8 8h.5v.5H8z",
+  search:"M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Zm-2 5.5 5 5",
+  check:"M4 12l5 5 11-11", select:"M20.5 11v5.5a4 4 0 0 1-4 4h-9a4 4 0 0 1-4-4v-9a4 4 0 0 1 4-4H14M9 11.5l3.2 3.2L21 5.5",
+  tag:"M3.5 5.5a2 2 0 0 1 2-2h6l9 9a1.5 1.5 0 0 1 0 2.1l-6 6a1.5 1.5 0 0 1-2.1 0l-8.9-9V5.5ZM8 8h.2",
   logout:"M10 3H4v18h6m-1-9h12m-5-5 5 5-5 5",
   restore:"M4 5v6h6M4 11a8 8 0 1 1 1 6",
   image:"M6 3.5h12a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3v-11a3 3 0 0 1 3-3ZM3 16l6-6 5 5 3-3 4 4 M16 8h.5",
-  video:"M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm5 4 6 4-6 4z",
+  video:"M6.5 4h11A3.5 3.5 0 0 1 21 7.5v9a3.5 3.5 0 0 1-3.5 3.5h-11A3.5 3.5 0 0 1 3 16.5v-9A3.5 3.5 0 0 1 6.5 4ZM10 8.5v7l6-3.5-6-3.5Z",
   audio:"M9 17V5l11-2v12M9 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0m11-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
   comic:"M4 4h6l2 2 2-2h6v15h-6l-2 2-2-2H4zM12 6v15",
   other:"M5 3h9l5 5v13H5zM14 3v6h5",
 };
 function icon(name) {
-  return `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"><path d="${paths[name] || paths.other}"/></svg>`;
+  return `<svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="${paths[name] || paths.other}"/></svg>`;
 }
 $$("[data-icon]").forEach(el => el.insertAdjacentHTML("afterbegin", icon(el.dataset.icon)));
 const labels = {library:"媒體庫", queue:"下載佇列", subscriptions:"追蹤訂閱", trash:"已移除", providers:"來源模組"};
@@ -175,8 +175,11 @@ async function api(url, method = "GET", body, signal) {
 function lock() {
   if ($("#login").open) return;
   hideHint();
+  stopGalleryMotion();
+  stopPreviewMotion();
   closePickers();
   disposePlayer();
+  clearReel();
   maskToken();
   state.authenticated = false;
   session++;
@@ -255,10 +258,7 @@ async function navigate(view, {query = "", exact = ""} = {}) {
   $("#new-sub").hidden = true;
   $("#rows").classList.toggle("providers", view === "providers");
   $("#query").placeholder = view === "trash" ? "搜尋已移除" : "搜尋檔名、作者或標籤";
-  for (const link of $$("nav a")) {
-    if (link.hash === "#" + view) link.setAttribute("aria-current","page");
-    else link.removeAttribute("aria-current");
-  }
+  setActive($("nav"),$("nav a[href='#" + view + "']"),"aria-current");
   $("#job-filters").replaceChildren();
   window.scrollTo(0,0);
   await refresh();
@@ -321,9 +321,11 @@ function arrangeHeader() {
 narrow.addEventListener("change",arrangeHeader);
 arrangeHeader();
 $("#rail").onclick = () => {
+  const before = galleryPositions();
   const collapsed = document.body.classList.toggle("collapsed");
   $("#rail").setAttribute("aria-pressed",String(collapsed));
   $("#rail").dataset.tip = collapsed ? "展開側欄" : "精簡側欄";
+  settleGallery(before);
 };
 for (const link of $$("nav a")) link.dataset.tip = link.querySelector("span").textContent;
 function showSearch(expanded) {
@@ -365,6 +367,8 @@ const curtain = $("#curtain");
 function conceal() {
   if (curtain.open || !state.authenticated) return;
   hideHint();
+  stopGalleryMotion();
+  stopPreviewMotion();
   closePickers();
   concealPlayback();
   $("#filters").hidePopover?.();
@@ -385,7 +389,7 @@ function theme(light) {
   $('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
   $("#theme").innerHTML = light ? icon("moon")+"深色模式" : icon("sun")+"淺色模式";
 }
-theme(preference("theme") !== "dark");
+theme(preference("theme") === "light");
 $("#theme").onclick = () => {
   const light = !document.documentElement.classList.contains("light");
   preference("theme",light ? "light" : "dark");

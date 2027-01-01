@@ -31,14 +31,17 @@ Use a single server process per database.
   progress may still finish writing media.
 - **媒體庫** searches names, authors and tags as you type. Use `/` or
   `Ctrl/Cmd + K` to focus search and `N` to add a download. Use **篩選**
-  to change the source and sort order. On desktop, switch between grid,
-  compact and list views in the toolbar and collapse the sidebar for more space.
+  to change the source and sort order. **展映** highlights the first item
+  in a collection. The toolbar also offers uniform grid, compact and list
+  views. Collapse the desktop sidebar for more space.
   On phones, tap the magnifier to search and find the layouts under **篩選**.
   In sort, source and subscription menus, use the arrow keys to highlight
   an option, Enter to apply it, or Escape to close without changing the value.
   Use the arrow keys to move between items. In the preview, swipe or press
   Left/Right to browse, `Z` to zoom an image, `F` to toggle **收藏**,
   and Escape to close. Favorites use the shared asset tag `收藏`.
+  The preview strip lets you jump between items on the current page.
+  It reuses loaded thumbnails and never fetches adjacent originals.
   Focus the playback timeline and press Left/Right to seek five seconds.
   Audio and video share volume and speed controls. Video offers fullscreen
   and picture-in-picture when the browser supports them.
@@ -56,8 +59,12 @@ Use a single server process per database.
 
 ### Privacy and local performance
 
-The workspace opens in light mode unless you saved a different appearance
-in **快速設定**. Press `P` or use the eye icon to hide the workspace and
+New sessions start with a dark canvas and **展映** unless you saved a
+layout or appearance. Change the appearance in **快速設定**. The workspace
+respects reduced motion and skips spatial effects for keyboard navigation.
+The logo and Manrope Latin variable font are bundled with the page. Chinese
+text uses local fonts. See the [Manrope license](src/mediagent/server/ui/Manrope-OFL.txt).
+Press `P` or use the eye icon to hide the workspace and
 pause playback.
 **快速設定** can also hide it when you switch tabs. Anyone at the keyboard
 can reveal it again. Use an operating system lock for unattended devices.

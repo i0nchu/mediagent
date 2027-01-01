@@ -10,17 +10,28 @@ def _resource(name: str) -> str:
     return files("mediagent.server").joinpath("ui", name).read_text(encoding="utf-8")
 
 
+def _encoded(name: str) -> str:
+    content = files("mediagent.server").joinpath("ui", name).read_bytes()
+    return b64encode(content).decode("ascii")
+
+
 _SCRIPT = "\n".join(
     _resource(f"{part}.js")
-    for part in ("workspace", "components", "pickers", "playback", "library", "activity")
+    for part in (
+        "workspace", "components", "pickers", "playback", "motion", "library", "reel",
+        "zoom-motion", "activity",
+    )
 )
 _STYLES = "\n".join(
-    _resource(f"{part}.css") for part in ("workspace", "components", "pickers", "playback")
+    _resource(f"{part}.css")
+    for part in ("workspace", "components", "pickers", "playback", "motion", "zoom-motion")
 )
 SCRIPT_HASH = b64encode(sha256(_SCRIPT.encode()).digest()).decode("ascii")
 WEBUI_HTML = (
     _resource("index.html")
     .replace("/* styles */", _STYLES)
+    .replace("{{brand}}", _encoded("mark.svg"))
+    .replace("{{manrope}}", _encoded("manrope-latin.woff2"))
     .replace("/* scripts */", _SCRIPT)
 )
 

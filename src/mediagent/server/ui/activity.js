@@ -61,15 +61,13 @@ async function loadActivity(view,signal) {
           filters.append(button);
         }
       }
-      for (const button of filters.children) {
-        button.setAttribute("aria-pressed",String(button.dataset.value === state.status));
-      }
+      setActive(filters, filters.querySelector(`[data-value="${state.status}"]`));
       const total = state.status ? data.summary[state.status] : Object.values(data.summary).reduce((a,b) => a+b,0);
       if (!data.jobs.length && state.jobsPage > 0) { state.jobsPage--; return refresh(); }
       html = data.jobs.map(jobRow).join("") || empty(state.status ? "沒有符合的任務" : "下載佇列是空的",
         "加入網址後，可在這裡查看進度或重試失敗的下載。",newJob);
       html += `<div class="actions page-nav">${pager(state.jobsPage,total,jobPageSize)}</div>`;
-      $("#total").textContent = total.toLocaleString();
+      showCount($("#total"),total);
     } else if (view === "subscriptions") {
       html = data.subscriptions.map(subRow).join("") || empty("自動追蹤新內容",
         "訂閱 Instagram 帳號、收藏或 JMComic 作品，讓背景服務定期同步。",
@@ -77,7 +75,7 @@ async function loadActivity(view,signal) {
     } else {
       html = data.providers.map(providerRow).join("");
     }
-    if (view !== "queue") $("#total").textContent = String((data.providers || data.subscriptions).length);
+    if (view !== "queue") showCount($("#total"),(data.providers || data.subscriptions).length);
     $("#new-sub").hidden = view !== "subscriptions" || !data.subscriptions.length;
     const rows = $("#rows");
     if (rows.lastHTML !== html || !rows.childElementCount) {
