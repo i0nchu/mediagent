@@ -10,12 +10,15 @@ from pathlib import Path
 from typing import Any
 
 
-SCHEMA_VERSION = "19"
+SCHEMA_VERSION = "20"
 SQLITE_BUSY_TIMEOUT_MILLISECONDS = 30_000
 
 
-def initialize_database(db_path: Path) -> dict[str, Any]:
+def initialize_database(db_path: Path, *, recovery_copy: bool = True) -> dict[str, Any]:
+    from mediagent.core import work_migration, works
+
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    work_migration.prepare(db_path, recovery_copy=recovery_copy)
     asset_backfill = {
         "assets_created": 0,
         "assets_merged": 0,
@@ -58,6 +61,17 @@ def initialize_database(db_path: Path) -> dict[str, Any]:
         )
         if asset_reconciliation_required:
             asset_backfill = assets.backfill(connection)
+        if previous_version != SCHEMA_VERSION or not _table_exists(connection, "works"):
+            works.ensure_schema(connection)
+            connection.execute("""
+                INSERT INTO work_pending(asset_id,legacy)
+                SELECT id,1 FROM assets WHERE state!='merged' AND NOT EXISTS (
+                    SELECT 1 FROM work_assets WHERE asset_id=assets.id
+                ) ON CONFLICT(asset_id) DO UPDATE SET legacy=1
+            """)
+            connection.commit()
+            works.drain(connection)
+            work_migration.verify(connection)
         connection.execute(
             """
             INSERT INTO schema_meta (key, value)

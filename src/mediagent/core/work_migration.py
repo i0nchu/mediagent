@@ -1,0 +1,97 @@
+"""Read-only V1 preflight, consistent recovery copy and cutover invariants."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from uuid import uuid4
+
+from mediagent.core import db
+
+
+def _check(c: sqlite3.Connection) -> str | None:
+    version = db._schema_version(c)
+    if version is not None and (not version.isdecimal() or not 1 <= int(version) <= int(db.SCHEMA_VERSION)):
+        raise ValueError("Unsupported database schema. Open with the matching Mediagent release.")
+    if version == "19":
+        for table, columns in {
+            "assets": {"id", "state", "metadata_json"},
+            "asset_sources": {"asset_id", "media_item_id"},
+            "asset_representations": {"asset_id", "library_entry_id"},
+            "media_files": {"id", "media_item_id", "library_entry_id"},
+            "library_entries": {"id", "state", "content_blob_id"},
+            "content_blobs": {"id", "checksum"},
+        }.items():
+            if not columns.issubset({r[1] for r in c.execute(f"PRAGMA table_info({table})")}):
+                raise ValueError(f"Incomplete schema 19 table: {table}")
+        for table in ("asset_operations", "library_operations"):
+            if c.execute(
+                f"SELECT 1 FROM {table} WHERE state IN ('planned','pending','running','cleanup_pending') LIMIT 1"
+            ).fetchone():
+                raise ValueError(
+                    "Recover unfinished library operations with the previous release before upgrading."
+                )
+    return version
+
+
+def inspect(path: Path) -> dict:
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as c:
+        c.row_factory = sqlite3.Row
+        version = _check(c)
+        if c.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError("Database check failed")
+        return {
+            "previous_schema_version": version,
+            "schema_version": db.SCHEMA_VERSION,
+            "requires_upgrade": version != db.SCHEMA_VERSION,
+        }
+
+
+def snapshot(source: Path, target: Path) -> None:
+    # Exclusive creation prevents overwriting a backup or following a symlink.
+    with closing(sqlite3.connect(source.absolute().as_uri() + "?mode=ro", uri=True)) as c:
+        c.row_factory = sqlite3.Row
+        _check(c)
+        with target.open("xb"):
+            pass
+        target.chmod(0o600)
+        with closing(sqlite3.connect(target)) as dest:
+            c.backup(dest, pages=256)
+            if dest.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise ValueError("Database copy failed verification")
+
+
+def prepare(path: Path, *, recovery_copy: bool = True) -> None:
+    if not path.is_file() or path.stat().st_size == 0:
+        return
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as c:
+        c.row_factory = sqlite3.Row
+        version = _check(c)
+        if (
+            version == db.SCHEMA_VERSION
+            or not c.execute("SELECT 1 FROM sqlite_master WHERE type='table' LIMIT 1").fetchone()
+        ):
+            return
+    if recovery_copy:
+        snapshot(path, path.with_name(f"{path.name}.before-v20-{uuid4().hex}.sqlite3"))
+
+
+def verify(c: sqlite3.Connection) -> None:
+    if c.execute("SELECT 1 FROM work_pending LIMIT 1").fetchone():
+        raise ValueError("Concurrent media writes during migration")
+    for table in ("works", "work_sources", "work_members", "member_entries", "member_files", "work_assets"):
+        if c.execute(f"PRAGMA foreign_key_check({table})").fetchone():
+            raise ValueError(f"Broken migration link in {table}")
+    if c.execute("""
+        SELECT 1 FROM asset_representations r
+        WHERE NOT EXISTS (SELECT 1 FROM member_entries e WHERE e.entry_id=r.library_entry_id)
+        LIMIT 1
+    """).fetchone():
+        raise ValueError("Unmapped legacy representation")
+    if c.execute("""
+        SELECT 1 FROM work_members m JOIN member_entries e ON e.member_id=m.id
+        JOIN library_entries l ON l.id=e.entry_id WHERE e.role!='retired'
+        GROUP BY m.id HAVING m.state='active' AND MAX(l.state='active')=0 LIMIT 1
+    """).fetchone():
+        raise ValueError("Migration would revive unavailable content")
