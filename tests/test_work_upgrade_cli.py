@@ -33,6 +33,7 @@ class UpgradeCommandTests(unittest.TestCase):
         code, info = self.command("--dry-run")
         self.assertEqual(code, 0, info)
         self.assertTrue(info["requires_upgrade"])
+        self.assertEqual((info["assets"], info["asset_sources"], info["library_entries"]), (3, 6, 3))
         self.assertEqual(db.get_schema_version(self.path), "19")
         self.assertFalse(self.copy.exists())
         code, info = self.command("--output", str(self.copy))
@@ -43,6 +44,21 @@ class UpgradeCommandTests(unittest.TestCase):
         self.assertEqual(info["needs_review"], 3)
         self.assertEqual(db.get_schema_version(self.path), "19")
         self.assertEqual(db.get_schema_version(self.copy), "20")
+        self.assertFalse(list(self.root.glob("*.before-v20-*")))
+
+    def test_unrelated_database_and_incomplete_purge_are_rejected_before_copy(self):
+        with db.connect(self.path) as c:
+            c.execute("""INSERT INTO asset_operations(id,asset_id,operation_type,state,created_at)
+                         SELECT 'unfinished',id,'purge','partial','now' FROM assets LIMIT 1""")
+        code, _ = self.command("--output", str(self.copy))
+        self.assertNotEqual(code, 0)
+        self.assertFalse(self.copy.exists())
+        self.assertEqual(db.get_schema_version(self.path), "19")
+        other = self.root / "other.db"
+        with db.connect(other) as c:
+            c.execute("CREATE TABLE unrelated(name TEXT)")
+        with self.assertRaisesRegex(ValueError, "Unsupported"):
+            db.initialize_database(other)
         self.assertFalse(list(self.root.glob("*.before-v20-*")))
 
     def test_existing_destination_or_journal_is_never_reused(self):

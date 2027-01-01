@@ -14,6 +14,10 @@ def _check(c: sqlite3.Connection) -> str | None:
     version = db._schema_version(c)
     if version is not None and (not version.isdecimal() or not 1 <= int(version) <= int(db.SCHEMA_VERSION)):
         raise ValueError("Unsupported database schema. Open with the matching Mediagent release.")
+    if version is None and c.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1"
+    ).fetchone() and not db._table_exists(c, "media_items"):
+        raise ValueError("Unsupported database schema. Expected a Mediagent library.")
     if version == "19":
         for table, columns in {
             "assets": {"id", "state", "metadata_json"},
@@ -27,7 +31,7 @@ def _check(c: sqlite3.Connection) -> str | None:
                 raise ValueError(f"Incomplete schema 19 table: {table}")
         for table in ("asset_operations", "library_operations"):
             if c.execute(
-                f"SELECT 1 FROM {table} WHERE state IN ('planned','pending','running','cleanup_pending') LIMIT 1"
+                f"SELECT 1 FROM {table} WHERE state IN ('planned','pending','running','partial','cleanup_pending') LIMIT 1"
             ).fetchone():
                 raise ValueError(
                     "Recover unfinished library operations with the previous release before upgrading."
@@ -41,7 +45,14 @@ def inspect(path: Path) -> dict:
         version = _check(c)
         if c.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             raise ValueError("Database check failed")
+        counts = {}
+        if version in ("19", db.SCHEMA_VERSION):
+            for table in ("assets", "asset_sources", "library_entries", "content_blobs"):
+                counts[table] = c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            if c.execute("PRAGMA foreign_key_check").fetchone():
+                raise ValueError("Broken library references. Check the source database before upgrading.")
         return {
+            **counts,
             "previous_schema_version": version,
             "schema_version": db.SCHEMA_VERSION,
             "requires_upgrade": version != db.SCHEMA_VERSION,
