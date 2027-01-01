@@ -1,5 +1,6 @@
 """Bundle the local UI into one cacheable, offline-capable HTML response."""
 
+import gzip
 from base64 import b64encode
 from hashlib import sha256
 from importlib.resources import files
@@ -16,6 +17,10 @@ WEBUI_HTML = (
     .replace("/* styles */", _resource("workspace.css"))
     .replace("/* scripts */", _SCRIPT)
 )
+
+HTML_BYTES = WEBUI_HTML.encode()
+HTML_ETAG = '"' + sha256(HTML_BYTES).hexdigest() + '"'
+HTML_GZIP = gzip.compress(HTML_BYTES, compresslevel=6, mtime=0)
 
 
 def render_webui_html() -> str:

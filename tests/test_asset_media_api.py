@@ -3,11 +3,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import importlib.util
+import io
 import tempfile
 import unittest
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
+
+from PIL import Image
 
 from mediagent.core import db, intake_jobs
 from tests.fs_helpers import link_file
@@ -210,7 +213,11 @@ class AssetMediaApiTests(unittest.TestCase):
 
                 cover = client.get("/api/assets/asset_comic_1/thumbnail")
                 self.assertEqual(cover.status_code, 200)
-                self.assertEqual(cover.content, PNG_1X1)
+                self.assertEqual(cover.headers["content-type"], "image/webp")
+                self.assertNotEqual(cover.content, PNG_1X1)
+                with Image.open(io.BytesIO(cover.content)) as thumbnail:
+                    self.assertEqual(thumbnail.size, (1, 1))
+                    thumbnail.load()
                 # Thumbnail cached inside data_dir/thumbnails, never library_dir
                 self.assertTrue(list((data_dir / "thumbnails").glob("asset_comic_1_*")))
 

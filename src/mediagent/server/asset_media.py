@@ -2,32 +2,35 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import itertools
 import json
+import logging
 import mimetypes
 import os
 import re
-import shutil
 import sqlite3
-import subprocess
+import stat
 import tempfile
+import threading
 import time
-import zipfile
 from collections.abc import Iterator
 from pathlib import Path, PureWindowsPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from mediagent.core import assets, db, intake_jobs
-from mediagent.core.filesystem import PathSafetyError, require_safe_path
+from mediagent.core.filesystem import PathSafetyError, lexical_path, require_safe_path
 from mediagent.core.tag_values import canonicalize_tags, tag_key
+from mediagent.server import thumbnails
 
-IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"})
+if TYPE_CHECKING:
+    from starlette.responses import Response
+
 NATIVE_VIDEO_MIME = frozenset({"video/mp4", "video/webm", "video/ogg"})
 NATIVE_AUDIO_MIME = frozenset({"audio/mpeg", "audio/mp4", "audio/ogg", "audio/wav", "audio/webm", "audio/flac"})
 IMAGE_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/avif"})
 INLINE_TYPES = IMAGE_TYPES | NATIVE_VIDEO_MIME | NATIVE_AUDIO_MIME
-MAX_INLINE_IMAGE_THUMB_BYTES = 12 * 1024 * 1024
-MAX_CBZ_COVER_BYTES = 25 * 1024 * 1024
 STREAM_CHUNK_SIZE = 256 * 1024
 
 
@@ -98,13 +101,13 @@ def _original_name(metadata_json: str | None) -> str | None:
     return name
 
 
-def _asset_entries(
+def _asset_primary_entry(
     connection: sqlite3.Connection,
     asset_id: str,
     *,
     entry_id: str | None = None,
     only_active: bool = False,
-) -> list[sqlite3.Row]:
+) -> sqlite3.Row | None:
     clauses = ["ar.asset_id = ?"]
     params: list[Any] = [asset_id]
     if entry_id:
@@ -114,46 +117,34 @@ def _asset_entries(
         clauses.append("ar.active = 1 AND le.state = 'active'")
     where_sql = " AND ".join(clauses)
     connection.create_function("original_name", 1, _original_name, deterministic=True)
-    return list(
-        connection.execute(
-            f"""
-            SELECT le.id, le.local_path, le.library_relative_path,
-                   le.display_name_override, le.state AS entry_state,
-                   le.created_at AS entry_created_at,
-                   ar.representation_role,
-                   MIN(CASE WHEN mi.platform = 'local' THEN original_name(mi.metadata_json) END) AS original_name,
-                   COALESCE(mf.mime_type, cb.mime_type) AS mime_type,
-                   COALESCE(mf.size_bytes, cb.size_bytes) AS size_bytes
-            FROM asset_representations ar
-            JOIN library_entries le ON le.id = ar.library_entry_id
-            LEFT JOIN content_blobs cb ON cb.id = le.content_blob_id
-            LEFT JOIN media_files mf ON mf.library_entry_id = le.id
-            LEFT JOIN media_items mi ON mi.id = mf.media_item_id
-            WHERE {where_sql}
-            GROUP BY le.id
-            ORDER BY CASE WHEN le.state = 'active' THEN 0 ELSE 1 END,
-                     ar.active DESC,
-                     CASE ar.representation_role
-                         WHEN 'comic_archive' THEN 0
-                         WHEN 'primary' THEN 1
-                         ELSE 2
-                     END,
-                     le.created_at ASC,
-                     le.id ASC
-            """,
-            params,
-        ).fetchall()
-    )
-
-
-def _asset_primary_entry(
-    connection: sqlite3.Connection,
-    asset_id: str,
-    *,
-    entry_id: str | None = None,
-) -> sqlite3.Row | None:
-    rows = _asset_entries(connection, asset_id, entry_id=entry_id)
-    return rows[0] if rows else None
+    return connection.execute(
+        f"""
+        SELECT le.id, le.local_path, le.library_relative_path,
+               le.display_name_override, le.state AS entry_state,
+               le.created_at AS entry_created_at,
+               ar.representation_role,
+               MIN(CASE WHEN mi.platform = 'local' THEN original_name(mi.metadata_json) END) AS original_name,
+               COALESCE(mf.mime_type, cb.mime_type) AS mime_type,
+               COALESCE(mf.size_bytes, cb.size_bytes) AS size_bytes
+        FROM asset_representations ar
+        JOIN library_entries le ON le.id = ar.library_entry_id
+        LEFT JOIN content_blobs cb ON cb.id = le.content_blob_id
+        LEFT JOIN media_files mf ON mf.library_entry_id = le.id
+        LEFT JOIN media_items mi ON mi.id = mf.media_item_id
+        WHERE {where_sql}
+        GROUP BY le.id
+        ORDER BY CASE WHEN le.state = 'active' THEN 0 ELSE 1 END,
+                 ar.active DESC,
+                 CASE ar.representation_role
+                     WHEN 'comic_archive' THEN 0
+                     WHEN 'primary' THEN 1
+                     ELSE 2
+                 END,
+                 le.created_at ASC,
+                 le.id ASC LIMIT 1
+        """,
+        params,
+    ).fetchone()
 
 
 def _resolve_entry_candidate(entry: sqlite3.Row, resolved_root: Path) -> Path:
@@ -167,29 +158,26 @@ def _resolve_entry_candidate(entry: sqlite3.Row, resolved_root: Path) -> Path:
         if rel_candidate not in candidates:
             candidates.append(rel_candidate)
 
+    escaped = False
     for candidate in candidates:
-        if candidate.is_symlink():
-            raise AssetMediaError("unsafe_symlink", "Refusing symlink asset path.", status_code=403)
+        # Reject absolute paths outside the library before touching the filesystem.
+        # A moved library may still have a valid relative path.
+        candidate = lexical_path(candidate)
+        if not _is_within_root(candidate, resolved_root):
+            escaped = True
+            continue
         try:
+            require_safe_path(candidate, resolved_root, allow_missing=True)
             resolved = candidate.resolve(strict=True)
         except FileNotFoundError:
             continue
+        except PathSafetyError:
+            raise AssetMediaError("unsafe_path", "Invalid asset path.", status_code=403) from None
         if _is_within_root(resolved, resolved_root) and resolved.is_file():
-            try:
-                require_safe_path(candidate, resolved_root, allow_missing=False)
-            except PathSafetyError:
-                raise AssetMediaError("unsafe_path", "Invalid asset path.", status_code=403) from None
             return resolved
 
-    # Distinguish path-escape attempts (e.g. local_path pointing outside library_dir with no valid rel fallback)
-    for candidate in candidates:
-        try:
-            resolved = candidate.resolve(strict=True)
-        except FileNotFoundError:
-            continue
-        if not _is_within_root(resolved, resolved_root):
-            raise AssetMediaError("unsafe_path", "Asset file lies outside configured library root.", status_code=403)
-
+    if escaped:
+        raise AssetMediaError("unsafe_path", "Asset file lies outside configured library root.", status_code=403)
     raise AssetMediaError("asset_file_missing", "Managed file does not exist on disk.", status_code=404)
 
 
@@ -207,16 +195,16 @@ def resolve_safe_asset_file(
     with db.connect(db_path) as connection:
         canonical_id = assets.resolve_asset_id(connection, asset_id)
         if canonical_id is None:
-            raise AssetMediaError("asset_not_found", f"Asset not found: {asset_id}", status_code=404)
+            raise AssetMediaError("asset_not_found", "Asset not found.", status_code=404)
         asset_row = connection.execute(
             "SELECT id, media_type, state FROM assets WHERE id = ?",
             (canonical_id,),
         ).fetchone()
         if asset_row is None:
-            raise AssetMediaError("asset_not_found", f"Asset not found: {asset_id}", status_code=404)
+            raise AssetMediaError("asset_not_found", "Asset not found.", status_code=404)
         if require_active and str(asset_row["state"]) != "active":
             raise AssetMediaError("asset_not_active", "Asset is not active.", status_code=404)
-        entry = _asset_primary_entry(connection, canonical_id, entry_id=entry_id)
+        entry = _asset_primary_entry(connection, canonical_id, entry_id=entry_id, only_active=require_active)
 
     if entry is None:
         raise AssetMediaError("asset_file_missing", "No library file recorded for asset.", status_code=404)
@@ -244,6 +232,8 @@ def resolve_safe_asset_file(
         "mime_type": mime_type,
         "size_bytes": int(stat.st_size),
         "mtime_ns": int(stat.st_mtime_ns),
+        "ctime_ns": int(stat.st_ctime_ns),
+        "inode": int(stat.st_ino),
     }
 
 
@@ -251,7 +241,7 @@ def _atomic_write_bytes(out_path: Path, data: bytes) -> None:
     """Write *data* atomically to *out_path* via a sibling temporary file."""
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.name}.", suffix=".tmp", dir=str(out_path.parent))
+    fd, tmp_name = tempfile.mkstemp(prefix=".preview-", suffix=".tmp", dir=str(out_path.parent))
     tmp_path = Path(tmp_name)
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -262,11 +252,25 @@ def _atomic_write_bytes(out_path: Path, data: bytes) -> None:
         raise
 
 
-def _thumbnail_digest(asset_id: str, entry_id: str, mtime_ns: int, size_bytes: int) -> str:
-    return hashlib.sha256(f"{asset_id}:{entry_id}:{mtime_ns}:{size_bytes}".encode()).hexdigest()[:16]
+_CACHE_NAME = re.compile(
+    r"(?P<asset>asset_[A-Za-z0-9_-]+?)(?:_v2_(?P<slot>[a-f0-9]{16}))?"
+    r"_[a-f0-9]{16}\.(?:webp|png|jpe?g|gif|bmp|avif)$"
+)
+_MAX_CACHE_AGE = 14 * 24 * 3600
+_MAX_PENDING = 128
 
 
-_THUMB_FILENAME_RE = re.compile(r"^(?P<asset_id>.+)_(?P<digest>[0-9a-f]{16})\.[a-z0-9]+$")
+def _slot(entry_id: str) -> str:
+    return hashlib.sha256(entry_id.encode()).hexdigest()[:16]
+
+
+def _cache_name(info: dict[str, Any]) -> str:
+    asset = info["asset_id"]
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", asset):
+        raise AssetMediaError("invalid_asset_id", "Invalid cache key.", status_code=400)
+    identity = tuple(info[key] for key in ("media_type", "mtime_ns", "ctime_ns", "inode", "size_bytes"))
+    version = hashlib.sha256(repr(identity).encode()).hexdigest()[:16]
+    return f"{asset}_v2_{_slot(info['entry_id'])}_{version}.webp"
 
 
 def cleanup_thumbnail_cache(
@@ -275,139 +279,111 @@ def cleanup_thumbnail_cache(
     data_dir: Path,
     *,
     grace_seconds: float = 60.0,
+    stop: threading.Event | None = None,
 ) -> dict[str, int]:
-    """Delete orphan or stale cached thumbnails under data_dir/thumbnails."""
-
-    thumb_dir = data_dir / "thumbnails"
-    if not thumb_dir.is_dir() or thumb_dir.is_symlink() or thumb_dir.is_junction():
-        return {"scanned": 0, "removed": 0, "kept": 0}
-
-    resolved_root = library_dir.resolve()
-    valid_stems: set[str] = set()
-    with db.connect(db_path) as connection:
-        rows = connection.execute(
-            """
-            SELECT a.id AS asset_id, a.media_type, le.id AS entry_id,
-                   le.local_path, le.library_relative_path,
-                   ar.representation_role,
-                   ar.active AS rep_active,
-                   le.state AS entry_state,
-                   le.created_at AS entry_created_at
-            FROM assets a
-            JOIN asset_representations ar ON ar.asset_id = a.id
-            JOIN library_entries le ON le.id = ar.library_entry_id
-            WHERE a.state = 'active' AND le.state = 'active' AND ar.active = 1
-            """
-        ).fetchall()
-
-    for row in rows:
-        try:
-            resolved_file = _resolve_entry_candidate(row, resolved_root)
-            stat = resolved_file.stat()
-        except (AssetMediaError, OSError):
-            continue
-        digest = _thumbnail_digest(
-            str(row["asset_id"]),
-            str(row["entry_id"]),
-            int(stat.st_mtime_ns),
-            int(stat.st_size),
-        )
-        valid_stems.add(f"{row['asset_id']}_{digest}")
-
-    cutoff = time.time() - max(0.0, grace_seconds)
-    scanned = 0
-    removed = 0
-    kept = 0
-    for candidate in thumb_dir.iterdir():
-        if not candidate.is_file() or candidate.is_symlink():
-            continue
-        match = _THUMB_FILENAME_RE.fullmatch(candidate.name)
-        if match is None:
-            continue
-        scanned += 1
-        stem = f"{match.group('asset_id')}_{match.group('digest')}"
-        if stem in valid_stems:
-            kept += 1
-            continue
-        try:
-            if grace_seconds > 0 and candidate.stat().st_mtime > cutoff:
-                kept += 1
-                continue
-            candidate.unlink(missing_ok=True)
-            removed += 1
-        except OSError:
-            kept += 1
-    return {"scanned": scanned, "removed": removed, "kept": kept}
-
-
-def _extract_cbz_cover(cbz_path: Path, target_dir: Path, cache_stem: str) -> tuple[Path, str] | None:
+    """Sweep only existing cache entries, without opening or statting media."""
+    stats = {"scanned": 0, "removed": 0, "kept": 0}
+    directory = data_dir / "thumbnails"
     try:
-        with zipfile.ZipFile(cbz_path, "r") as archive:
-            image_entries = sorted(
-                (
-                    info
-                    for info in archive.infolist()
-                    if not info.is_dir()
-                    and not Path(info.filename).name.startswith(".")
-                    and Path(info.filename).suffix.lower() in IMAGE_EXTENSIONS
-                    and 0 < info.file_size <= MAX_CBZ_COVER_BYTES
-                ),
-                key=lambda info: info.filename.lower(),
-            )
-            if not image_entries:
-                return None
-            cover = image_entries[0]
-            ext = Path(cover.filename).suffix.lower()
-            out_path = target_dir / f"{cache_stem}{ext}"
-            if not out_path.is_file():
-                data = archive.read(cover)
-                _atomic_write_bytes(out_path, data)
-            return out_path, _guess_mime(out_path, None)
-    except (zipfile.BadZipFile, OSError, RuntimeError):
-        return None
+        require_safe_path(directory, data_dir, allow_missing=False)
+    except PathSafetyError:
+        return stats
+    if not directory.is_dir():
+        return stats
+    now = time.time()
+    with os.scandir(directory) as files, db.connect(db_path) as connection:
+        for batch in itertools.batched(files, 128):
+            if stop is not None and stop.is_set():
+                break
+            pending = []
+            for file in batch:
+                match = _CACHE_NAME.fullmatch(file.name)
+                if not match or not file.is_file(follow_symlinks=False):
+                    continue
+                try:
+                    age = now - file.stat(follow_symlinks=False).st_mtime
+                except OSError:
+                    continue
+                stats["scanned"] += 1
+                if age >= grace_seconds:
+                    pending.append((file.path, match["asset"], match["slot"], age))
+            if not pending:
+                continue
+            ids = {asset for _, asset, _, _ in pending}
+            active = {
+                (row["asset_id"], _slot(row["library_entry_id"]))
+                for row in connection.execute(
+                    f"""
+                    SELECT ar.asset_id, ar.library_entry_id
+                    FROM asset_representations ar
+                    JOIN assets a ON a.id = ar.asset_id
+                    JOIN library_entries le ON le.id = ar.library_entry_id
+                    WHERE ar.asset_id IN ({','.join('?' for _ in ids)})
+                      AND a.state = 'active' AND ar.active = 1 AND le.state = 'active'
+                    """,
+                    tuple(ids),
+                )
+            }
+            for path, asset, slot, age in pending:
+                if (asset, slot) in active and age < _MAX_CACHE_AGE:
+                    continue
+                try:
+                    Path(path).unlink()
+                    stats["removed"] += 1
+                except OSError:
+                    continue
+    stats["kept"] = stats["scanned"] - stats["removed"]
+    return stats
 
 
-def _extract_video_frame(video_path: Path, target_dir: Path, cache_stem: str) -> tuple[Path, str] | None:
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        return None
-    out_path = target_dir / f"{cache_stem}.jpg"
-    if out_path.is_file() and out_path.stat().st_size > 0:
-        return out_path, "image/jpeg"
-    for seek in ("00:00:01", "00:00:00"):
-        fd, tmp_name = tempfile.mkstemp(prefix=f".{cache_stem}.", suffix=".jpg", dir=str(target_dir))
-        os.close(fd)
-        tmp_path = Path(tmp_name)
-        try:
-            proc = subprocess.run(
-                [
-                    ffmpeg,
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-ss",
-                    seek,
-                    "-i",
-                    str(video_path),
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    "scale=480:-1",
-                    "-y",
-                    str(tmp_path),
-                ],
-                capture_output=True,
-                timeout=10,
-                check=False,
-            )
-            if proc.returncode == 0 and tmp_path.is_file() and tmp_path.stat().st_size > 0:
-                os.replace(tmp_path, out_path)
-                return out_path, "image/jpeg"
-            tmp_path.unlink(missing_ok=True)
-        except (OSError, subprocess.TimeoutExpired):
-            tmp_path.unlink(missing_ok=True)
+def _read_cached(path: Path, data_dir: Path) -> bytes | None:
+    try:
+        require_safe_path(path, data_dir, allow_missing=True)
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise PathSafetyError("Unsafe cache file.")
+        if metadata.st_size > thumbnails.MAX_THUMBNAIL_BYTES:
             return None
-    return None
+        with path.open("rb") as stream:
+            if not os.path.samestat(metadata, os.fstat(stream.fileno())):
+                raise PathSafetyError("Cache file changed.")
+            data = stream.read(thumbnails.MAX_THUMBNAIL_BYTES + 1)
+        return data if thumbnails.valid(data) else None
+    except FileNotFoundError:
+        return None
+    except PathSafetyError:
+        raise AssetMediaError("unsafe_cache", "Invalid thumbnail path.", status_code=403) from None
+
+
+def _lookup_thumbnail(
+    db_path: Path, library_dir: Path, data_dir: Path, asset_id: str, entry_id: str | None,
+) -> tuple[dict[str, Any], Path, bytes | None]:
+    info = resolve_safe_asset_file(db_path, library_dir, asset_id, entry_id=entry_id)
+    if info["media_type"] not in {"image", "video", "comic"}:
+        raise AssetMediaError("thumbnail_unsupported", "Unsupported thumbnail type.", status_code=404)
+    path = data_dir / "thumbnails" / _cache_name(info)
+    return info, path, _read_cached(path, data_dir)
+
+
+def _render_thumbnail(
+    db_path: Path, library_dir: Path, data_dir: Path, info: dict[str, Any], path: Path,
+) -> bytes:
+    try:
+        # The decoder may have been queued while the file was moved.
+        require_safe_path(info["path"], library_dir.resolve(), allow_missing=False)
+        data = thumbnails.render(info["path"], info["media_type"], info["size_bytes"])
+    except (PathSafetyError, thumbnails.ThumbnailUnavailable):
+        raise AssetMediaError("thumbnail_unavailable", "No thumbnail available.", status_code=404) from None
+    # A remove, purge or replacement can race a long video decode.
+    current = resolve_safe_asset_file(db_path, library_dir, info["asset_id"], entry_id=info["entry_id"])
+    if _cache_name(current) != path.name:
+        raise AssetMediaError("asset_changed", "Media changed during rendering.", status_code=409)
+    try:
+        require_safe_path(path, data_dir, allow_missing=True)
+    except PathSafetyError:
+        raise AssetMediaError("unsafe_cache", "Invalid thumbnail path.", status_code=403) from None
+    _atomic_write_bytes(path, data)
+    return data
 
 
 def get_or_create_thumbnail(
@@ -418,66 +394,87 @@ def get_or_create_thumbnail(
     *,
     entry_id: str | None = None,
 ) -> tuple[Path, str]:
-    """Return a safe cached thumbnail path and MIME type for supported asset types."""
+    """Synchronous equivalent for callers outside the HTTP service."""
+    info, path, cached = _lookup_thumbnail(db_path, library_dir, data_dir, asset_id, entry_id)
+    if cached is None:
+        _render_thumbnail(db_path, library_dir, data_dir, info, path)
+    return path, "image/webp"
 
-    info = resolve_safe_asset_file(db_path, library_dir, asset_id, entry_id=entry_id, require_active=True)
-    media_type = info["media_type"]
-    source_path: Path = info["path"]
-    thumb_dir = data_dir / "thumbnails"
-    if not re.fullmatch(r"[a-zA-Z0-9_-]+", info["asset_id"]):
-        raise AssetMediaError("invalid_asset_id", "Invalid cache key.", status_code=400)
-    try:
-        require_safe_path(thumb_dir, data_dir, allow_missing=True)
-    except PathSafetyError:
-        raise AssetMediaError("unsafe_cache", "Invalid thumbnail directory.", status_code=403) from None
-    thumb_dir.mkdir(parents=True, exist_ok=True)
-    digest = _thumbnail_digest(
-        info["asset_id"],
-        info["entry_id"],
-        info["mtime_ns"],
-        info["size_bytes"],
-    )
-    cache_stem = f"{info['asset_id']}_{digest}"
 
-    for suffix in IMAGE_EXTENSIONS:
-        if (thumb_dir / f"{cache_stem}{suffix}").is_symlink():
-            raise AssetMediaError("unsafe_cache", "Invalid thumbnail path.", status_code=403)
-    if media_type == "image":
+class ThumbnailService:
+    """One in-flight task per thumbnail. Cached requests never wait for ffmpeg."""
+
+    def __init__(self, db_path: Path, library_dir: Path, data_dir: Path):
+        self._roots = (db_path, library_dir, data_dir)
+        self._lookups = asyncio.Semaphore(6)
+        self._images = asyncio.Semaphore(2)
+        self._videos = asyncio.Semaphore(1)
+        self._pending: dict[tuple[str, str | None], asyncio.Task[bytes]] = {}
+        self._cleanup: asyncio.Task | None = None
+        self._closing = threading.Event()
+
+    def start(self) -> None:
+        self._closing.clear()
+        self._cleanup = asyncio.create_task(self._sweep())
+
+    async def _sweep(self) -> None:
         try:
-            from PIL import Image, ImageOps
+            await asyncio.to_thread(cleanup_thumbnail_cache, *self._roots, stop=self._closing)
+        except (OSError, sqlite3.Error):
+            logging.getLogger(__name__).warning("Thumbnail cleanup unavailable.")
 
-            out_path = thumb_dir / f"{cache_stem}.webp"
-            if not out_path.is_file():
-                fd, tmp_name = tempfile.mkstemp(prefix=f".{cache_stem}.", suffix=".webp", dir=str(thumb_dir))
-                os.close(fd)
-                tmp_path = Path(tmp_name)
-                try:
-                    with Image.open(source_path) as img:
-                        img.thumbnail((480, 480))
-                        ImageOps.exif_transpose(img).save(tmp_path, format="WEBP", quality=82)
-                    os.replace(tmp_path, out_path)
-                except BaseException:
-                    tmp_path.unlink(missing_ok=True)
-                    raise
-            return out_path, "image/webp"
-        except Exception:
-            if info["mime_type"] in IMAGE_TYPES and info["size_bytes"] <= MAX_INLINE_IMAGE_THUMB_BYTES:
-                return source_path, info["mime_type"]
-            raise AssetMediaError("thumbnail_unavailable", "Image exceeds inline thumbnail limit.", status_code=404) from None
+    async def close(self) -> None:
+        self._closing.set()
+        if self._cleanup:
+            await self._cleanup
+        if self._pending:
+            await asyncio.gather(*self._pending.values(), return_exceptions=True)
 
-    if media_type == "comic":
-        cover = _extract_cbz_cover(source_path, thumb_dir, cache_stem)
-        if cover is None:
-            raise AssetMediaError("thumbnail_unavailable", "No cover image found in comic archive.", status_code=404)
-        return cover
+    def _require_running(self) -> None:
+        if self._closing.is_set():
+            raise AssetMediaError("thumbnail_busy", "Thumbnail service stopping.", status_code=503)
 
-    if media_type == "video":
-        frame = _extract_video_frame(source_path, thumb_dir, cache_stem)
-        if frame is None:
-            raise AssetMediaError("thumbnail_unavailable", "Video thumbnail is unavailable.", status_code=404)
-        return frame
+    async def _load(self, asset_id: str, entry_id: str | None) -> bytes:
+        try:
+            async with self._lookups:
+                self._require_running()
+                info, path, cached = await asyncio.to_thread(_lookup_thumbnail, *self._roots, asset_id, entry_id)
+            if cached is not None:
+                return cached
+            limiter = self._videos if info["media_type"] == "video" else self._images
+            async with limiter:
+                self._require_running()
+                return await asyncio.to_thread(_render_thumbnail, *self._roots, info, path)
+        except OSError:
+            raise AssetMediaError("thumbnail_unavailable", "Thumbnail unavailable.", status_code=404) from None
+        finally:
+            self._pending.pop((asset_id, entry_id), None)
 
-    raise AssetMediaError("thumbnail_unsupported", f"Thumbnails are not supported for {media_type}.", status_code=404)
+    async def response(
+        self, asset_id: str, *, entry_id: str | None = None, if_none_match: str | None = None,
+    ) -> Response:
+        from starlette.responses import Response
+
+        self._require_running()
+        key = (asset_id, entry_id)
+        task = self._pending.get(key)
+        if task is None:
+            if len(self._pending) >= _MAX_PENDING:
+                raise AssetMediaError("thumbnail_busy", "Thumbnail queue full.", status_code=503)
+            task = self._pending[key] = asyncio.create_task(self._load(*key))
+            # Retrieve failures even when all clients disconnect midway.
+            task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+        # A browser abort must not cancel another request for the same frame.
+        data = await asyncio.shield(task)
+        etag = f'"{hashlib.sha256(data).hexdigest()}"'
+        headers = {
+            "ETag": etag,
+            "Cache-Control": "private, no-cache",
+            "Vary": "Authorization, Cookie, X-API-Key",
+        }
+        if any(tag.strip().removeprefix("W/") in {"*", etag} for tag in (if_none_match or "").split(",")):
+            return Response(status_code=304, headers=headers)
+        return Response(data, media_type="image/webp", headers=headers)
 
 
 def parse_byte_range(range_header: str | None, total_size: int) -> tuple[int, int] | None:
@@ -525,147 +522,88 @@ WITH mf_dedup AS (
     FROM media_files mf
     LEFT JOIN media_items mi ON mi.id = mf.media_item_id
     WHERE mf.library_entry_id IS NOT NULL
-      AND (:asset_id = '' OR mf.library_entry_id IN (
-          SELECT library_entry_id FROM asset_representations WHERE asset_id = :asset_id
-      ))
+      {file_scope}
     GROUP BY mf.library_entry_id
 ),
-entry_rows AS (
-    SELECT ar.asset_id,
+library AS (
+    SELECT a.id AS asset_id, a.media_type AS asset_media_type,
+           a.id || COALESCE(':' || le.id, '') AS item_key,
+           COALESCE(le.created_at, a.created_at) AS created_at,
+           CASE WHEN LOWER(a.media_type) = 'comic' THEN a.state
+                ELSE COALESCE(le.state, a.state) END AS lifecycle,
+           COALESCE(NULLIF(le.display_name_override, ''), mf.original_name,
+                    basename(le.local_path, le.library_relative_path), a.id) AS filename,
            le.id AS entry_id,
-           le.local_path,
-           le.library_relative_path,
-           le.display_name_override,
-           mf.original_name,
-           le.state AS entry_state,
-           le.created_at AS entry_created_at,
-           ar.active AS rep_active,
-           ar.representation_role,
            COALESCE(mf.mime_type, cb.mime_type) AS mime_type,
-           COALESCE(mf.size_bytes, cb.size_bytes) AS size_bytes,
-           ROW_NUMBER() OVER (
-               PARTITION BY ar.asset_id
-               ORDER BY CASE WHEN le.state = 'active' THEN 0 ELSE 1 END,
-                        ar.active DESC,
-                        CASE ar.representation_role
-                            WHEN 'comic_archive' THEN 0
-                            WHEN 'primary' THEN 1
-                            ELSE 2
-                        END,
-                        le.created_at ASC,
-                        le.id ASC
-           ) AS comic_rank,
-           ROW_NUMBER() OVER (
-               PARTITION BY ar.asset_id, le.id
-               ORDER BY ar.active DESC,
-                        CASE ar.representation_role
-                            WHEN 'comic_archive' THEN 0
-                            WHEN 'primary' THEN 1
-                            ELSE 2
-                        END
-           ) AS dedup_rank
-    FROM asset_representations ar
-    JOIN library_entries le ON le.id = ar.library_entry_id
+           COALESCE(mf.size_bytes, cb.size_bytes) AS size_bytes
+    FROM assets a
+    -- A representation is unique per file. For a comic, pick the cover
+    -- once per asset instead of re-ranking it for every page of the book.
+    LEFT JOIN asset_representations ar ON ar.asset_id = a.id AND LOWER(a.media_type) != 'comic'
+    LEFT JOIN library_entries le ON le.id =
+        CASE WHEN LOWER(a.media_type) = 'comic' THEN (
+            SELECT e.id FROM asset_representations r
+            JOIN library_entries e ON e.id = r.library_entry_id
+            WHERE r.asset_id = a.id
+            ORDER BY (e.state = 'active') DESC, (e.state = 'removed') DESC, r.active DESC,
+                     CASE r.representation_role WHEN 'comic_archive' THEN 0 WHEN 'primary' THEN 1 ELSE 2 END,
+                     e.created_at, e.id LIMIT 1
+        ) ELSE ar.library_entry_id END
     LEFT JOIN content_blobs cb ON cb.id = le.content_blob_id
     LEFT JOIN mf_dedup mf ON mf.library_entry_id = le.id
-    WHERE :asset_id = '' OR ar.asset_id = :asset_id
-),
-entry_dedup AS (
-    SELECT * FROM entry_rows WHERE dedup_rank = 1
-),
-entry_counts AS (
-    SELECT asset_id, COUNT(*) AS active_removed_count
-    FROM entry_dedup
-    WHERE entry_state IN ('active', 'removed')
-    GROUP BY asset_id
-),
-sources AS MATERIALIZED (
-    SELECT s.asset_id,
-           s.media_item_id,
-           s.first_seen_at,
-           LOWER(COALESCE(NULLIF(mi.platform, ''), 'local')) AS origin,
-           mi.remote_id,
-           mi.author_name
-    FROM asset_sources s
-    JOIN media_items mi ON mi.id = s.media_item_id
-    WHERE :asset_id = '' OR s.asset_id = :asset_id
-),
-ranked_sources AS (
-    -- One matching source per Asset keeps the file count and pagination stable.
-    SELECT *,
-           ROW_NUMBER() OVER (
-               PARTITION BY asset_id
-               ORDER BY CASE WHEN origin = :platform THEN 0 ELSE 1 END,
-                        CASE WHEN :query != '' AND search(:query, NULL, origin, author_name, remote_id)
-                            THEN 0 ELSE 1 END,
-                        first_seen_at, media_item_id
-           ) AS src_rank
-    FROM sources
-),
-library AS (
-SELECT a.id AS asset_id,
-       a.id || COALESCE(':' || e.entry_id, '') AS item_key,
-       COALESCE(e.entry_created_at, a.created_at) AS created_at,
-       CASE WHEN LOWER(a.media_type) = 'comic' THEN a.state
-            ELSE COALESCE(e.entry_state, a.state) END AS lifecycle,
-       COALESCE(NULLIF(e.display_name_override, ''), e.original_name,
-                basename(e.local_path, e.library_relative_path), a.id) AS filename,
-       COALESCE(so.origin, 'local') AS origin,
-       a.media_type AS asset_media_type,
-       a.state AS asset_state,
-       a.metadata_json AS asset_metadata_json,
-       a.created_at AS asset_created_at,
-       a.updated_at AS asset_updated_at,
-       e.entry_id,
-       e.local_path,
-       e.library_relative_path,
-       e.display_name_override,
-       e.entry_state,
-       e.entry_created_at,
-       e.mime_type,
-       e.size_bytes,
-       COALESCE(ec.active_removed_count, 0) AS active_removed_count,
-       so.media_item_id,
-       so.remote_id,
-       so.author_name
-FROM assets a
-LEFT JOIN entry_dedup e
-  ON e.asset_id = a.id
- AND (
-      (LOWER(a.media_type) = 'comic' AND e.comic_rank = 1)
-      OR (LOWER(a.media_type) != 'comic' AND e.entry_state IN ('active', 'removed'))
-     )
-LEFT JOIN entry_counts ec ON ec.asset_id = a.id
-LEFT JOIN ranked_sources so ON so.asset_id = a.id AND so.src_rank = 1
-WHERE a.state IN ('active', 'removed')
-  AND (:asset_id = '' OR a.id = :asset_id)
+    WHERE a.state IN ('active', 'removed') AND (le.id IS NULL OR le.state IN ('active', 'removed'))
+      {asset_scope}
 ),
 visible AS MATERIALIZED (
-    SELECT *, media_kind(asset_media_type, mime_type, filename) AS kind FROM library
-    WHERE :state = 'all' OR lifecycle = :state
+    SELECT *, media_kind(asset_media_type, mime_type, filename) AS kind,
+           CASE WHEN :platform != '' OR :query != '' THEN (
+               SELECT s.media_item_id FROM asset_sources s
+               JOIN media_items m ON m.id = s.media_item_id
+               WHERE s.asset_id = library.asset_id
+               ORDER BY (LOWER(COALESCE(NULLIF(m.platform, ''), 'local')) = :platform) DESC,
+                        CASE WHEN :query != '' THEN search(:query, NULL,
+                             LOWER(COALESCE(NULLIF(m.platform, ''), 'local')), m.author_name, m.remote_id) END DESC,
+                        s.first_seen_at, s.media_item_id LIMIT 1
+           ) END AS source_id
+    FROM library WHERE :state = 'all' OR lifecycle = :state
 ),
-filtered AS (
-    SELECT * FROM visible
-    WHERE (:kind = '' OR kind = :kind)
-      AND (:platform = '' OR origin = :platform)
-      AND (:tag = '' OR has_tag(asset_metadata_json, :tag))
-      AND (:query = '' OR search(:query, asset_metadata_json, filename, asset_id,
-                                 entry_id, origin, author_name, remote_id))
+filtered AS MATERIALIZED (
+    SELECT v.* FROM visible v
+    LEFT JOIN media_items m ON m.id = v.source_id
+    LEFT JOIN assets a ON (:tag != '' OR :query != '') AND a.id = v.asset_id
+    WHERE (:kind = '' OR v.kind = :kind)
+      AND (:platform = '' OR LOWER(COALESCE(NULLIF(m.platform, ''), 'local')) = :platform)
+      AND (:tag = '' OR has_tag(a.metadata_json, :tag))
+      AND (:query = '' OR search(:query, a.metadata_json, filename, asset_id, entry_id,
+                                 LOWER(COALESCE(NULLIF(m.platform, ''), 'local')), m.author_name, m.remote_id))
 ),
 totals AS (
-    SELECT (SELECT COUNT(*) FROM filtered) AS total,
-           (SELECT json_group_array(DISTINCT COALESCE(s.origin, 'local'))
+    SELECT (SELECT COUNT(*) FROM {matches}) AS total,
+           (SELECT json_group_array(DISTINCT LOWER(COALESCE(NULLIF(m.platform, ''), 'local')))
             FROM (SELECT DISTINCT asset_id FROM visible) v
-            LEFT JOIN sources s ON s.asset_id = v.asset_id) AS platforms,
+            LEFT JOIN asset_sources s ON s.asset_id = v.asset_id
+            LEFT JOIN media_items m ON m.id = s.media_item_id) AS platforms,
            json_group_array(DISTINCT kind) AS kinds
     FROM visible
 ),
 page AS (
-    SELECT * FROM filtered ORDER BY {order} LIMIT :limit OFFSET :offset
+    SELECT * FROM {matches} ORDER BY {order} LIMIT :limit OFFSET :offset
 )
-SELECT totals.*, page.*, mi.source_url, mi.metadata_json AS src_metadata_json
+-- Defer metadata, sibling counts and default source selection to the actual page.
+SELECT totals.*, page.*, a.asset_metadata_json, a.asset_updated_at, m.source_url,
+       m.metadata_json AS src_metadata_json, m.author_name,
+       LOWER(COALESCE(NULLIF(m.platform, ''), 'local')) AS origin,
+       (SELECT COUNT(*) FROM asset_representations r
+        JOIN library_entries e ON e.id = r.library_entry_id
+        WHERE r.asset_id = page.asset_id AND e.state IN ('active', 'removed')) AS active_removed_count
 FROM totals LEFT JOIN page ON 1
-LEFT JOIN (SELECT id, source_url, metadata_json FROM media_items) mi ON mi.id = page.media_item_id
+LEFT JOIN (SELECT id, metadata_json AS asset_metadata_json, updated_at AS asset_updated_at FROM assets) a
+    ON a.id = page.asset_id
+LEFT JOIN (SELECT id, source_url, author_name, platform, metadata_json FROM media_items) m
+    ON m.id = COALESCE(page.source_id, (
+        SELECT s.media_item_id FROM asset_sources s JOIN media_items mi ON mi.id = s.media_item_id
+        WHERE s.asset_id = page.asset_id ORDER BY s.first_seen_at, s.media_item_id LIMIT 1
+    ))
 ORDER BY {order}
 """
 
@@ -695,15 +633,27 @@ def _kind(raw: str, mime: str | None, filename: str) -> str:
 
 def _search(query: str, metadata: str | None, *fields: str | None) -> bool:
     values = [str(part) for part in fields if part]
+    text = " ".join(values).casefold()
+    if query in text:
+        return True
     if metadata:
-        values.extend(_tags(metadata))
-    return query in " ".join(values).casefold()
+        return query in (text + " " + " ".join(_tags(metadata)).casefold())
+    return False
+
+
+def _basename(local: str | None, relative: str | None) -> str | None:
+    # The paths can come from either OS. Avoid making a Path per visible file.
+    raw = local or relative or ""
+    name = raw.rpartition("/")[2].rpartition("\\")[2]
+    if not name or name == "." or ":" in name or raw.startswith(("//", "\\\\")):
+        return PureWindowsPath(raw).name or None
+    return name
 
 
 def _register_filters(connection: sqlite3.Connection) -> None:
-    connection.create_function("casefold", 1, str.casefold, deterministic=True)
+    connection.create_function("casefold", 1, lambda name: (name or "").casefold(), deterministic=True)
     connection.create_function("original_name", 1, _original_name, deterministic=True)
-    connection.create_function("basename", 2, lambda p, r: PureWindowsPath(p or r or "").name or None, deterministic=True)
+    connection.create_function("basename", 2, _basename, deterministic=True)
     connection.create_function("media_kind", 3, _kind, deterministic=True)
     connection.create_function("search", -1, _search, deterministic=True)
     connection.create_function(
@@ -742,14 +692,28 @@ def query_assets(
         "query": normalized_query, "tag": normalized_tag,
         "limit": safe_limit, "offset": safe_offset,
     }
-    # Only the fixed sort expressions are interpolated. All user data stays bound.
-    sql = _BULK_ASSETS_SQL.format(order=_ORDER_BY.get(sort, _ORDER_BY["newest"]))
-    with db.connect(db_path) as connection:
+    # Fixed clauses let SQLite seek a single asset by index and skip the
+    # filtered projection entirely when browsing. All user values stay bound.
+    sql = _BULK_ASSETS_SQL.format(
+        order=_ORDER_BY.get(sort, _ORDER_BY["newest"]),
+        matches="filtered" if normalized_type or normalized_platform or normalized_tag or normalized_query else "visible",
+        asset_scope="AND a.id = :asset_id" if asset_id else "",
+        file_scope=(
+            "AND mf.library_entry_id IN (SELECT library_entry_id FROM asset_representations WHERE asset_id = :asset_id)"
+            if asset_id else ""
+        ),
+    )
+    connection = sqlite3.connect(db_path.absolute().as_uri() + "?mode=ro", uri=True)
+    try:
+        connection.row_factory = sqlite3.Row
         _register_filters(connection)
         if asset_id:
-            # Completed jobs retain the original ID even after a later merge.
+            # Alias resolution and page selection must see the same snapshot.
+            connection.execute("BEGIN")
             params["asset_id"] = assets.resolve_asset_id(connection, asset_id) or asset_id
         rows = connection.execute(sql, params).fetchall()
+    finally:
+        connection.close()
 
     total = rows[0]["total"]
     items: list[dict[str, Any]] = []

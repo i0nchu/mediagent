@@ -2,7 +2,8 @@
 
 ## Features
 
-- [x] V2 WebUI with page-scoped selection, tag editing, queue results, batch restore, source filters and mobile navigation.
+- [x] V2 media workspace with shared favorites, live search, page-scoped range selection, queue results, batch restore, mobile previews and a privacy screen.
+- [x] SQLite-validated library pages, bounded thumbnail processing, compact HTTP job history and revocable browser sessions.
 - [x] Single-process server, optional token authentication, SQLite-backed jobs, provider settings and target subscriptions.
 
 - [x] Exact X/Twitter post URLs in `add`, with public/self-hosted FxEmbed v2 modes, NSFW support, session-authorized protected posts in self-hosted mode, and managed Asset download, deduplication, and provenance; no paid X Developer API.

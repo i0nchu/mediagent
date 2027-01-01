@@ -27,9 +27,15 @@ Use a single server process per database.
   Use **下載佇列** to retry a failed job or open the collected files.
   Cancelling prevents retries and late job updates. A transfer already in
   progress may still finish writing media.
-- **媒體庫** searches names, authors and tags. Press `/` to search,
-  use the arrow keys in a preview and press Escape to close it. Multi-select
-  applies to the current page. Changing pages or filters clears selection.
+- **媒體庫** searches names, authors and tags as you type. Use `/` or
+  `Ctrl/Cmd + K` to focus search, `N` to add a download, and the filter
+  button to change the source, sort order or grid density, or switch to a list.
+  Use the arrow keys to move between items. In the preview, swipe or press
+  Left/Right to browse, `Z` to zoom an image, `F` to toggle **收藏**,
+  and Escape to close. Favorites use the shared asset tag `收藏`.
+- **多選** applies to the current page. Shift-click selects a range.
+  Changing pages or filters clears selection. After removing files, choose
+  **復原** in the confirmation message to undo the change.
 - **已移除** supports bulk restore. Removing a file leaves its siblings
   intact. Comics are managed as a whole. Tags apply to the entire asset.
 - **追蹤訂閱** supports Instagram accounts and saved posts with an authorized
@@ -37,6 +43,30 @@ Use a single server process per database.
   choose enabled sources. Configure credentials on the server.
 - For CLI-only use, install with `uv sync --locked`. Local paths are
   supported by `mediagent add` and never accepted by the HTTP job queue.
+
+### Privacy and local performance
+
+Press `P` or use the eye icon to hide the workspace and pause playback.
+**快速設定** can also hide it when you switch tabs. Anyone at the keyboard
+can reveal it again. Use an operating system lock for unattended devices.
+Only layout, appearance and the tab privacy preference are saved in local
+storage. Token-protected browser sessions expire after 12 hours, on logout
+or on server restart. The server retains at most 64 sessions.
+
+The WebUI sends searches to `POST /api/assets/search` in the request body.
+It accepts the same fields as `GET /api/assets`. The server limits JSON
+requests to 1 MiB. Job results expose counts and asset IDs. Retry inputs
+stay in SQLite, and job URLs in the browser omit the query string. The CLI
+server disables access logging. Check proxy logging separately.
+
+The library revalidates pages against SQLite changes and holds up to
+64 compressed and plain response pairs within a 4 MiB payload budget.
+`GET /api/status` and `GET /api/assets` support conditional reads with
+`If-None-Match`. Hidden tabs stop polling. Thumbnail generation shares
+identical requests and runs up to two image decoders and one video decoder
+concurrently. Install `ffmpeg` for video thumbnails. A missing decoder
+leaves a placeholder, and the original stays available in the preview
+or as a download.
 
 Inputs that require segmented-video extraction require the `video` extra and the
 system `ffmpeg` executable.

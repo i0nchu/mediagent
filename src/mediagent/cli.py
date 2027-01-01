@@ -408,7 +408,7 @@ def handle_serve(args: argparse.Namespace) -> int:
         env=context.env,
         enable_worker=not bool(args.no_worker),
     )
-    uvicorn.run(app, host=args.host, port=args.port)
+    uvicorn.run(app, host=args.host, port=args.port, access_log=False)
     return EXIT_SUCCESS
 
 

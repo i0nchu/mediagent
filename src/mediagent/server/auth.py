@@ -1,25 +1,29 @@
-"""Optional API token and stateless session-cookie authentication for the WebUI."""
+"""Optional API token and revocable single-process WebUI sessions."""
 
 from __future__ import annotations
 
-import hashlib
 import hmac
 import ipaddress
+import secrets
+import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from threading import Lock
 from urllib.parse import urlparse
 
 from fastapi import Request
 
 API_TOKEN_ENV = "MEDIAGENT_API_TOKEN"
 SESSION_COOKIE_NAME = "mediagent_session"
-_SESSION_MSG = b"mediagent-session-v1"
+SESSION_MAX_AGE_SECONDS = 12 * 60 * 60
+MAX_SESSIONS = 64
 _UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 SECURITY_HEADERS: dict[str, str] = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
-    "Referrer-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
     "Cross-Origin-Resource-Policy": "same-origin",
     "Content-Security-Policy": (
         "default-src 'self'; "
@@ -80,9 +84,11 @@ def is_same_origin_safe(request: Request) -> bool:
 
 @dataclass(frozen=True)
 class AuthConfig:
-    """Immutable auth policy derived from environment."""
+    """One server's API token and bounded, expiring browser sessions."""
 
-    token: str | None
+    token: str | None = field(repr=False)
+    _sessions: dict[str, float] = field(default_factory=dict, repr=False, compare=False, init=False)
+    _lock: Lock = field(default_factory=Lock, repr=False, compare=False, init=False)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None) -> "AuthConfig":
@@ -96,11 +102,18 @@ class AuthConfig:
     def session_cookie_value(self) -> str:
         if not self.token:
             return ""
-        return hmac.new(
-            self.token.encode("utf-8"),
-            _SESSION_MSG,
-            hashlib.sha256,
-        ).hexdigest()
+        cookie = secrets.token_urlsafe(32)
+        with self._lock:
+            now = time.monotonic()
+            # Expiration order matches insertion order. Logins never extend
+            # earlier sessions, even if a client has copied an old cookie.
+            while self._sessions:
+                oldest = next(iter(self._sessions))
+                if len(self._sessions) < MAX_SESSIONS and self._sessions[oldest] > now:
+                    break
+                del self._sessions[oldest]
+            self._sessions[cookie] = now + SESSION_MAX_AGE_SECONDS
+        return cookie
 
     def verify_token(self, candidate: str | None) -> bool:
         if not self.token or not candidate:
@@ -110,8 +123,19 @@ class AuthConfig:
     def verify_session_cookie(self, candidate: str | None) -> bool:
         if not self.token or not candidate:
             return False
-        expected = self.session_cookie_value()
-        return hmac.compare_digest(candidate.strip().encode("utf-8"), expected.encode("utf-8"))
+        with self._lock:
+            expiry = self._sessions.get(candidate)
+            if expiry is None:
+                return False
+            if expiry > time.monotonic():
+                return True
+            del self._sessions[candidate]
+            return False
+
+    def revoke_session(self, candidate: str | None) -> None:
+        if candidate:
+            with self._lock:
+                self._sessions.pop(candidate, None)
 
     def authenticate_request(self, request: Request) -> str | None:
         """Return auth mechanism ('bearer' | 'header' | 'cookie') or None."""

@@ -2,6 +2,7 @@
 .gitignore
 .venv
 .tmp
+.local
 .playwright-cli
 output
 .ruff_cache

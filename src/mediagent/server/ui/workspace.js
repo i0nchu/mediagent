@@ -6,6 +6,15 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => (
   {"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[ch]
 ));
 const paths = {
+  photos:"M3 16V6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 15l6-6 6 6 3-3 3 3M15 8h.1M7 21h10",
+  heart:"M12 21C10 19 2 14 2 8a5.5 5.5 0 0 1 10-3 5.5 5.5 0 0 1 10 3c0 6-8 11-10 13Z",
+  tune:"M3 7h9m4 0h5M3 17h4m4 0h10M16 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0M11 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0",
+  gear:"M9 4l.6-2h4.8l.6 2 2.2 1.3 2.2-.3 2.4 4.1-1.6 1.6v2.6l1.6 1.6-2.4 4.1-2.2-.3L15 20l-.6 2H9.6L9 20l-2.2-1.3-2.2.3-2.4-4.1 1.6-1.6v-2.6L2.2 9.1 4.6 5l2.2.3ZM16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0",
+  hide:"M3 3l18 18M9 5.5Q17 3 22 12l-3 4M6 7q-3 2-4 5 5 9 14 6M9 9a4 4 0 0 0 6 6",
+  zoom:"M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6M7 10h6m-3-3v6",
+  compact:"M3 3h3v3H3zM10.5 3h3v3h-3zM18 3h3v3h-3zM3 10.5h3v3H3zM10.5 10.5h3v3h-3zM18 10.5h3v3h-3zM3 18h3v3H3zM10.5 18h3v3h-3zM18 18h3v3h-3z",
+  sun:"M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.5 1.5m13 13L20 20M4 20l1.5-1.5m13-13L20 4",
+  moon:"M21 14A9 9 0 0 1 10 3 9 9 0 1 0 21 14Z",
   grid:"M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   list:"M3 5h1m4 0h13M3 12h1m4 0h13M3 19h1m4 0h13",
   download:"M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
@@ -36,14 +45,15 @@ const state = {
   items:[], selected:new Set(), selecting:false, layout:"grid", index:0, total:0, authenticated:false,
 };
 const preview = $("#asset-lightbox");
-const dialog = () => $$("dialog[open]").at(-1);
+const dialog = () => $("#curtain").open ? $("#curtain") : $("#confirm").open ? $("#confirm") : $$("dialog[open]").at(-1);
 const libraryView = () => ["library", "trash"].includes(state.view);
 const bytes = size => {
   if (!size) return "—";
   const power = Math.max(0, Math.min(Math.floor(Math.log2(size) / 10), 4));
   return `${Number((size / 1024 ** power).toFixed(1))} ${["B","KiB","MiB","GiB","TiB"][power]}`;
 };
-const date = raw => raw ? new Date(raw).toLocaleString("zh-TW", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "—";
+const dateFormat = new Intl.DateTimeFormat("zh-TW", {month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"});
+const date = raw => raw && Number.isFinite(Date.parse(raw)) ? dateFormat.format(new Date(raw)) : "—";
 function tabs(selector, values, selected) {
   $(selector).innerHTML = Object.entries(values).map(([key,label]) =>
     `<button data-value="${key}" aria-pressed="${selected === key}">${label}</button>`).join("");
@@ -66,6 +76,7 @@ function toast(message, undo, label = "復原") {
   toast.timer = setTimeout(() => { el.hidden = true; }, undo ? 8500 : 3500);
 }
 function report(error) {
+  if (error.name === "AbortError") return;
   const modal = dialog();
   const msg = error.message || "操作失敗，請再試一次。";
   if (modal) {
@@ -74,7 +85,7 @@ function report(error) {
       alert = document.createElement("div");
       alert.setAttribute("role", "alert");
       alert.className = "error";
-      (modal.querySelector(".details") || modal.querySelector("form")).prepend(alert);
+      (modal.querySelector(".details") || modal.querySelector("form") || modal).prepend(alert);
     }
     alert.textContent = msg;
     alert.scrollIntoView({block:"nearest"});
@@ -100,67 +111,100 @@ function ask(title, message, action) {
   return new Promise(resolve => modal.addEventListener("close", () => resolve(modal.returnValue === "ok"), {once:true}));
 }
 const errors = {
+  request_too_large:"一次送出的資料太多，請分批加入。",
+  invalid_asset_tags:"標籤限 80 字以內，請避開保留前綴 source: 和 type:。",
+  transient_network:"來源暫時無法連線，請稍後再試。", auth_required:"請先在伺服器設定來源帳號和工作階段。",
+  unsupported_media:"找不到支援的媒體格式。", policy_limit:"超過檔案大小限制，請檢查伺服器設定。",
+  invalid_input:"請檢查輸入內容與長度。", database_busy:"資料庫忙碌中，請稍後重試。",
   invalid_token:"權杖不正確，請重新輸入。", invalid_url:"請使用公開的 HTTPS 網址，移除帳密、權杖與網址片段。",
   provider_disabled:"此來源已停用。請先在「來源模組」啟用。", invalid_target:"請檢查帳號名稱或作品編號。",
   subscription_exists:"這個目標已在訂閱清單中。", subscription_running:"此訂閱正在同步。", worker_busy:"背景服務忙碌中，請稍後再試。",
   unauthorized:"請登入以繼續。", internal_error:"服務暫時無法完成操作，請稍後重試。", asset_not_found:"找不到這筆媒體，請重新整理。",
 };
-async function api(url, method = "GET", body) {
+// Only validated GET representations live in memory. Never persist search terms or file data.
+const pages = new Map();
+let revision = 0, pendingRead, session = 0, searchTimer;
+async function api(url, method = "GET", body, signal) {
+  const epoch = session;
+  const cached = method === "GET" && pages.get(url);
+  const headers = body ? {"Content-Type":"application/json"} : {};
+  if (cached) headers["If-None-Match"] = cached.etag;
   let res;
   try {
-    res = await fetch(url, {method, headers:body ? {"Content-Type":"application/json"} : {}, body:JSON.stringify(body)});
-  } catch {
+    res = await fetch(url,{method, headers, signal, body:JSON.stringify(body), cache:"no-store"});
+  } catch (error) {
+    if (signal?.aborted) throw error;
     throw new Error("無法連上 Mediagent，請確認網路與服務狀態。");
   }
+  if (epoch !== session) throw new DOMException("Session changed", "AbortError");
+  if (res.status === 304 && cached) return cached.data;
   const data = await res.json().catch(() => null);
-  if (res.status === 401 && url !== "/api/auth/session") lock();
+  if (epoch !== session) throw new DOMException("Session changed", "AbortError");
+  if (res.status === 401 && url !== "/api/auth/session") {
+    lock();
+    throw new DOMException("Session ended","AbortError");
+  }
   if (!res.ok || !data) {
     const detail = data?.detail;
     const message = errors[detail?.code] || detail?.message || (res.status === 422 ? "請檢查欄位內容。" : "服務回應異常（" + res.status + "）");
     throw new Error(Number.isInteger(detail?.index) ? "第 " + detail.index + " 筆網址有誤。" + message : message);
   }
+  const etag = res.headers.get("ETag");
+  if (etag && method === "GET") {
+    pages.delete(url);
+    pages.set(url,{data,etag});
+    if (pages.size > 8) pages.delete(pages.keys().next().value);
+  }
   return data;
 }
-
-let revision = 0;
 function lock() {
   if ($("#login").open) return;
   state.authenticated = false;
+  session++;
   revision++;
-  for (const open of $$("dialog[open]")) open.close();
+  clearTimeout(searchTimer);
+  pendingRead?.abort();
+  pages.clear();
+  for (const el of $$("dialog[open]")) el.close();
+  for (const form of $$("form")) form.reset();
+  $("#shield").checked = preference("shield") === "true";
+  clearFilters();
   state.items = [];
+  state.version = null;
   $("#rows").lastHTML = "";
-  state.selected.clear();
-  state.query = state.exact = $("#query").value = "";
-  for (const name of ["assets","rows","metadata","storage","tags","choices","player","total","filter-note"]) {
+  $("#filters").hidePopover?.();
+  for (const name of ["assets","rows","metadata","storage","tags","choices","player","total","filter-note","file-title","file-actions","confirm-title","confirm p","toast","notice","asset-platform-filter","source","pages","pending"]) {
     $("#" + name).replaceChildren();
   }
-  $("#toast").hidden = $("#notice").hidden = true;
+  $("#toast").hidden = $("#notice").hidden = $("#loading").hidden = true;
   $("#login").showModal();
 }
 async function health() {
-  const h = await api("/api/health");
-  if (h.auth_required && !h.authenticated) { lock(); return; }
+  const h = await api("/api/status");
+  const changed = state.version !== h.revision;
+  state.version = h.revision;
   state.authenticated = true;
-  $("#logout").hidden = $("#mobile-logout").hidden = !h.auth_required;
+  $("#logout").hidden = !h.auth_required;
   $("#dot").classList.toggle("ok", h.worker_running);
   $("#status").textContent = h.worker_running ? "背景服務運作中" : "背景服務已停止";
-  if (state.finished != null && h.jobs.succeeded > state.finished && state.view === "library") {
-    if (!state.selecting && !state.page && !dialog()) await refresh(true);
-    else toast("有新下載完成", () => navigate("library"), "查看");
-  }
-  state.finished = h.jobs.succeeded;
-  $("#pending").textContent = h.jobs.pending + h.jobs.running;
-  $("#pending").hidden = !Number($("#pending").textContent);
+  $("#dot").parentElement.title = "快速設定 · " + $("#status").textContent;
+  const count = h.jobs.pending + h.jobs.running;
+  $("#pending").textContent = count;
+  $("#pending").hidden = !count;
+  return changed;
 }
 function clearFilters() {
+  clearTimeout(searchTimer);
   state.page = 0;
   state.query = state.exact = state.kind = state.origin = $("#query").value = "";
   $("#sort").value = "newest";
+  $("#asset-platform-filter").value = "";
   endSelection();
 }
 async function navigate(view, {query = "", exact = ""} = {}) {
+  if (!state.authenticated) return;
   clearFilters();
+  const switched = state.view !== view;
   state.view = view;
   state.query = $("#query").value = query;
   state.exact = exact;
@@ -169,16 +213,23 @@ async function navigate(view, {query = "", exact = ""} = {}) {
   if (location.hash !== "#" + view) history.pushState(null,"","#" + view);
   document.title = "Mediagent · " + labels[view];
   $("#title").textContent = labels[view];
-  $("#library").hidden = !libraryView();
+  if (switched) {
+    $("#total").textContent = "";
+    $("#rows").replaceChildren();
+    $("#assets").replaceChildren();
+    state.items = [];
+    $("#pages").replaceChildren();
+    $("#filter-note").hidden = true;
+  }
+  $("#asset-type-seg").hidden = $("#tools").hidden = $("#library").hidden = !libraryView();
   $("#other").hidden = libraryView();
+  $("#new-sub").hidden = view !== "subscriptions";
   $("#rows").classList.toggle("providers", view === "providers");
-  $("#query").placeholder = view === "trash" ? "搜尋已移除的檔案" : "搜尋檔名、標籤或作者";
+  $("#query").placeholder = view === "trash" ? "搜尋已移除" : "搜尋媒體";
   for (const link of $$("nav a")) {
     if (link.hash === "#" + view) link.setAttribute("aria-current","page");
     else link.removeAttribute("aria-current");
   }
-  $("#tools").innerHTML = libraryView() ? `<button id="multi">${icon("select")}多選</button>` :
-    view === "subscriptions" ? `<button data-open="subscribe">${icon("plus")}新增訂閱</button>` : "";
   $("#job-filters").replaceChildren();
   window.scrollTo(0,0);
   await refresh();
@@ -186,43 +237,101 @@ async function navigate(view, {query = "", exact = ""} = {}) {
 async function refresh(quiet = false) {
   if (!state.authenticated) return;
   const id = ++revision;
-  const view = state.view;
-  if (!quiet) {
-    $("#notice").hidden = true;
-    $("#loading").hidden = false;
-    $("#total").textContent = "";
-    $("#rows").replaceChildren();
-    if (libraryView()) {
-      $("#multi").disabled = true;
-      $("#assets").replaceChildren();
-      $("#pages").replaceChildren();
-    }
-  }
+  pendingRead?.abort();
+  pendingRead = new AbortController();
+  const timer = setTimeout(() => {
+    if (id === revision) $("#loading").hidden = false;
+  },140);
+  if (!quiet) $("#notice").hidden = true;
+  if (libraryView()) updateFilters();
   try {
-    const render = await (libraryView() ? loadLibrary() : loadActivity(view));
-    if (id === revision) await render();
+    const {signal} = pendingRead;
+    const render = await (libraryView() ? loadLibrary(signal) : loadActivity(state.view,signal));
+    if (id !== revision) return;
+    // A slow filter response must never retarget a visible preview or its actions.
+    if (preview.open && !preview.inert) {
+      dirty = true;
+      return;
+    }
+    await render();
   } catch (e) {
     if (id === revision) throw e;
   } finally {
-    if (id === revision) $("#loading").hidden = true;
+    clearTimeout(timer);
+    if (id === revision) {
+      pendingRead = null;
+      $("#loading").hidden = true;
+    }
   }
 }
 function route() {
   const key = location.hash.slice(1);
   return navigate(Object.hasOwn(labels,key) ? key : "library");
 }
-$("#search").onsubmit = event => {
-  event.preventDefault();
-  run(() => navigate(state.view === "trash" ? "trash" : "library", {query:$("#query").value.trim()}));
+function search() {
+  clearTimeout(searchTimer);
+  const value = $("#query").value.trim();
+  if (state.query === value) return;
+  state.query = value;
+  state.exact = "";
+  filter();
+}
+$("#search").onsubmit = e => { e.preventDefault(); search(); };
+$("#query").oninput = e => {
+  clearTimeout(searchTimer);
+  if (!e.isComposing) searchTimer = setTimeout(search,e.target.value ? 160 : 0);
 };
-$("#query").addEventListener("search", () => {
-  if (!$("#query").value && libraryView() && state.query) run(() => navigate(state.view));
-});
+$("#query").oncompositionend = () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(search,160);
+};
+const curtain = $("#curtain");
+function conceal() {
+  if (curtain.open || !state.authenticated) return;
+  for (const media of $$("audio,video")) media.pause();
+  $("#filters").hidePopover?.();
+  curtain.showModal();
+  document.title = "Mediagent";
+}
+$("#hide").onclick = conceal;
+curtain.onclose = () => { document.title = "Mediagent · " + labels[state.view]; };
+function preference(key,value) {
+  try {
+    const name = "mediagent-" + key;
+    if (value == null) return localStorage.getItem(name);
+    localStorage.setItem(name,value);
+  } catch {}
+}
+function theme(light) {
+  document.documentElement.classList.toggle("light",light);
+  $("#theme").innerHTML = light ? icon("moon")+"深色模式" : icon("sun")+"淺色模式";
+}
+theme(preference("theme") === "light");
+$("#theme").onclick = () => {
+  const light = !document.documentElement.classList.contains("light");
+  preference("theme",light ? "light" : "dark");
+  theme(light);
+};
+$("#shield").checked = preference("shield") === "true";
+$("#shield").onchange = e => preference("shield",String(e.target.checked));
 document.addEventListener("keydown", event => {
-  if (event.ctrlKey || event.altKey || event.metaKey || event.target.matches("input, textarea, select")) return;
-  if (!dialog() && event.key === "/") { event.preventDefault(); $("#query").focus(); }
-  if (!dialog() && event.key === "Escape" && state.selecting) { endSelection(); renderItems(); }
+  const key = event.key.toLowerCase();
+  if (event.altKey || event.isComposing || !state.authenticated) return;
+  if (!dialog() && libraryView() && (event.ctrlKey || event.metaKey) && key === "k") {
+    event.preventDefault();
+    $("#query").select();
+    return;
+  }
+  if (event.ctrlKey || event.metaKey || event.target.matches("input, textarea, select")) return;
+  if (key === "p" && !event.repeat) return curtain.open ? curtain.close() : conceal();
+  if (!dialog()) {
+    if (key === "n") run(() => openDialog("add"));
+    if (key === "/" && libraryView()) { event.preventDefault(); $("#query").focus(); }
+    if (key === "escape" && state.selecting && !$("#filters").matches(":popover-open")) endSelection();
+  }
   if (dialog() !== preview || event.target.closest("video,audio") || preview.inert) return;
-  if (event.key === "ArrowRight") $("#next").click();
-  if (event.key === "ArrowLeft") $("#prev").click();
+  if (key === "z" && !$("#zoom").hidden) $("#zoom").click();
+  if (key === "arrowright") $("#next").click();
+  if (key === "arrowleft") $("#prev").click();
+  if (key === "f" && !removed() && !event.repeat) $("#love").click();
 });

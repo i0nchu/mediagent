@@ -232,14 +232,18 @@ def claim_next_due_job(db_path: Path, *, now: datetime | None = None) -> dict[st
     cutoff = (now or datetime.now(UTC)).isoformat()
     with db.connect(db_path) as connection:
         ensure_schema(connection)
+        # Idle polling must not compete for SQLite's single writer. A positive
+        # hint is never a lease: recheck eligibility under the transaction.
+        due = """status = 'pending' AND attempts < max_attempts
+                 AND (next_attempt_at IS NULL OR next_attempt_at <= ?)"""
+        if connection.execute(f"SELECT 1 FROM intake_jobs WHERE {due} LIMIT 1", (cutoff,)).fetchone() is None:
+            return None
         # Serialize selection and transition. The monotonic attempt number
         # fences late results after cancellation, recovery or manual retry.
         connection.execute("BEGIN IMMEDIATE")
         row = connection.execute(
-            """
-            SELECT id FROM intake_jobs
-            WHERE status = 'pending' AND attempts < max_attempts
-              AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+            f"""
+            SELECT id FROM intake_jobs WHERE {due}
             ORDER BY COALESCE(next_attempt_at, created_at), rowid
             LIMIT 1
             """,

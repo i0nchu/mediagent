@@ -4,7 +4,7 @@ function jobRow(j) {
   const status = j.status;
   const sum = j.result?.summary || {};
   const count = Number(sum.files_downloaded || 0) + Number(sum.files_deduplicated || 0);
-  const reason = errors[j.error_code] || j.error_message;
+  const reason = errors[j.error_code] || (j.error_code && errors[j.failure_kind]) || j.error_message;
   const detail = [date(j.created_at)];
   if (status === "succeeded") detail.push(count ? `已入庫 ${count} 個檔案` : `關聯 ${j.asset_ids.length} 筆媒體`);
   else detail.push(`嘗試 ${j.attempts}/${j.max_attempts}`);
@@ -45,9 +45,9 @@ function providerRow(p) {
     ${toggle("providers",p.provider_id,p.enabled,p.display_name)}</div>`;
 }
 const jobPageSize = 30;
-async function loadActivity(view) {
+async function loadActivity(view,signal) {
   const url = view === "queue" ? `/api/jobs?status=${state.status}&limit=${jobPageSize}&offset=${state.jobsPage*jobPageSize}` : `/api/${view}`;
-  const data = await api(url);
+  const data = await api(url,"GET",undefined,signal);
   return () => {
     let html;
     if (view === "queue") {
@@ -57,7 +57,7 @@ async function loadActivity(view) {
       html = data.jobs.map(jobRow).join("") || empty(state.status ? "沒有符合的任務" : "下載佇列是空的",
         "加入網址後，可在這裡查看進度或重試失敗的下載。",newJob);
       html += `<div class="actions page-nav">${pager(state.jobsPage,total,jobPageSize)}</div>`;
-      $("#total").textContent = `${total} 筆`;
+      $("#total").textContent = total.toLocaleString();
     } else if (view === "subscriptions") {
       html = data.subscriptions.map(subRow).join("") || empty("自動追蹤新內容",
         "訂閱 Instagram 帳號、收藏或 JMComic 作品，讓背景服務定期同步。",
@@ -65,6 +65,8 @@ async function loadActivity(view) {
     } else {
       html = data.providers.map(providerRow).join("");
     }
+    if (view !== "queue") $("#total").textContent = String((data.providers || data.subscriptions).length);
+    $("#new-sub").hidden = view !== "subscriptions" || !data.subscriptions.length;
     const rows = $("#rows");
     if (rows.lastHTML !== html || !rows.childElementCount) {
       rows.innerHTML = html;
@@ -112,7 +114,7 @@ $("#rows").onclick = e => {
 async function openDialog(id) {
   const modal = $("#" + id);
   if (id === "setup") {
-    const [status, {providers}] = await Promise.all([api("/api/setup"),api("/api/providers")]);
+    const [{setup:status}, {providers}] = await Promise.all([api("/api/health"),api("/api/providers")]);
     $("#storage").innerHTML = ["data_dir","library_dir"].map((key,index) =>
       `<div>${index ? "媒體庫" : "資料庫"} · ${status[key+"_writable"] ? "可寫入" : "無法寫入"}</div><small>${esc(status[key])}</small>`).join("");
     $("#choices").innerHTML = providers.map(p =>
@@ -132,7 +134,10 @@ async function openDialog(id) {
     if (!select.options.length) throw new Error("請先到「來源模組」啟用 Instagram 或 JMComic 並安裝所需套件。");
     updateTarget();
   }
-  modal.showModal();
+  if (state.authenticated && !curtain.open) {
+    modal.showModal();
+    modal.querySelector("[autofocus]")?.focus();
+  }
 }
 function updateTarget() {
   const kind = $("#source").value.split("/")[1];
@@ -158,6 +163,7 @@ onSubmit("#add-form",async (values,form) => {
   $("#add").close();
   toast(`已加入 ${count} 筆下載`);
   await Promise.all([navigate("queue"),health()]);
+  schedule(700);
 });
 onSubmit("#subscribe-form",async (values,form) => {
   const [provider,target_kind] = values.get("source").split("/");
@@ -180,7 +186,7 @@ onSubmit("#login-form",async (values,form) => {
   await start();
 });
 $("#login").oncancel = e => e.preventDefault();
-$("#logout").onclick = $("#mobile-logout").onclick = () => run(async () => {
+$("#logout").onclick = () => run(async () => {
   await api("/api/auth/session","DELETE");
   location.reload();
 });
@@ -192,12 +198,15 @@ document.addEventListener("click",e => {
     run(() => navigate(b.hash.slice(1)));
   } else if (b.hasAttribute("data-close")) b.closest("dialog").close();
   else if (b.dataset.open) run(() => openDialog(b.dataset.open),b);
-  else if (b.hasAttribute("data-reset")) run(() => navigate(state.view));
-  else if (b.hasAttribute("data-refresh")) run(start);
+  else if (b.hasAttribute("data-reset")) {
+    $("#filters").hidePopover?.();
+    run(() => navigate(state.view));
+  }
+  else if (b.hasAttribute("data-refresh")) run(state.authenticated ? refresh : start);
   else if (b.id === "multi") {
-    if (state.selecting) endSelection();
-    else state.selecting = true;
-    renderItems();
+    if (state.selecting) return endSelection();
+    state.selecting = true;
+    syncSelection();
   } else if (b.hasAttribute("data-page")) {
     if (libraryView()) { endSelection(); state.page = Number(b.dataset.page); }
     else state.jobsPage = Number(b.dataset.page);
@@ -207,24 +216,45 @@ document.addEventListener("click",e => {
 });
 $$("dialog").forEach(modal => modal.addEventListener("close", () => modal.querySelector(".error")?.remove()));
 window.addEventListener("popstate", () => {
-  if (!state.authenticated) return;
-  for (const open of $$("dialog[open]")) open.close();
+  if (!state.authenticated || location.hash === "#main") return;
+  for (const open of $$("dialog[open]")) if (open !== curtain) open.close();
   run(route);
 });
 async function start() {
   await health();
   if (state.authenticated) await route();
 }
-async function poll() {
-  try {
-    if (state.authenticated && !document.hidden && !dialog()) {
-      await health();
-      if (["queue","subscriptions"].includes(state.view) && $("#loading").hidden && !$("#rows [aria-busy]")) await refresh(true);
-    }
-  } catch {
-    $("#dot").classList.remove("ok");
-    $("#status").textContent = "連線中斷，正在重試";
-  } finally { setTimeout(poll,5000); }
+let pollTimer, polling = false, failures = 0, dirty = false;
+function schedule(delay) {
+  clearTimeout(pollTimer);
+  if (!document.hidden) pollTimer = setTimeout(poll,delay);
 }
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    if (!state.authenticated || document.hidden || curtain.open) return;
+    const changed = await health();
+    dirty ||= changed;
+    if (dirty && !editing.size && !pendingRead && !dialog() && !state.selecting && !changing && !$("#rows [aria-busy]")) {
+      await refresh(true);
+      dirty = Boolean(dialog() || pendingRead);
+    }
+    failures = 0;
+  } catch {
+    failures = Math.min(4,failures+1);
+    $("#dot").classList.remove("ok");
+    $("#status").textContent = $("#dot").parentElement.title = "連線中斷，正在重試";
+  } finally {
+    polling = false;
+    schedule(failures ? 3000 * 2**failures : $("#pending").hidden ? 12000 : 2500);
+  }
+}
+document.addEventListener("visibilitychange",() => {
+  if (document.hidden && $("#shield").checked) conceal();
+  schedule(0);
+});
+window.addEventListener("online",() => schedule(0));
+window.addEventListener("pageshow",e => { if (e.persisted) schedule(0); });
 run(start);
-setTimeout(poll,5000);
+schedule(5000);
