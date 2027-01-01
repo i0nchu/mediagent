@@ -2,7 +2,10 @@
 
 ## Features
 
-- [x] V2 media workspace with shared favorites, live search, page-scoped range selection, queue results, batch restore, mobile previews and a privacy screen.
+- [x] V2 media workspace with separate work and item favorites, live search, loaded-card selection, queue results, batch restore, mobile previews and a privacy screen.
+- [x] Upgrade V1 libraries to schema 20 with a read-only preflight, a verified copy, resumable mappings and guarded historical groups.
+- [x] Manage shared files with revision-checked work and member operations, preview, undo, crash recovery and retention-aware purge.
+- [x] Bound gallery memory with two cursor batches, incremental SQLite cards, mobile data saver and configurable decoder and thumbnail limits.
 - [x] SQLite-validated library pages, bounded thumbnail processing, compact HTTP job history and revocable browser sessions.
 - [x] Single-process server, optional token authentication, SQLite-backed jobs, provider settings and target subscriptions.
 

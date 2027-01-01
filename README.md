@@ -39,18 +39,25 @@ Use a single server process per database.
   an option, Enter to apply it, or Escape to close without changing the value.
   Use the arrow keys to move between items. In the preview, swipe or press
   Left/Right to browse, `Z` to zoom an image, `F` to toggle **收藏**,
-  and Escape to close. Favorites use the shared asset tag `收藏`.
+  and Escape to close. Switch between **作品** and **項目** to browse
+  posts or individual items. Favorite a post or just the photos you want.
+  A work's tags apply to its items. A favorite item does not favorite its siblings.
   The preview strip lets you jump between items on the current page.
   It reuses loaded thumbnails and never fetches adjacent originals.
   Focus the playback timeline and press Left/Right to seek five seconds.
   Audio and video share volume and speed controls. Video offers fullscreen
   and picture-in-picture when the browser supports them.
-- **多選** applies to the current page. Shift-click selects a range.
-  Changing pages or filters clears selection. After removing files, choose
+- **多選** selects loaded cards. Shift-click selects a range. Automatic
+  paging pauses while selecting. Check the item and file counts before
+  confirming removal. After removing files, choose
   **復原** in the confirmation message to undo the change. Its timer pauses
   when you focus or hover over the message, open a dialog or switch tabs.
-- **已移除** supports bulk restore. Removing a file leaves its siblings
-  intact. Comics are managed as a whole. Tags apply to the entire asset.
+- **已移除** supports bulk restore. A comic chapter, including source pages
+  and its CBZ, stays together. A video and its subtitles stay together.
+  In a post with independent photos or videos, remove just the selected
+  items or remove the entire post. Only whole-work removal blocks new slots.
+  Undo affects just the last operation's targets. Restoring the entire
+  work also restores earlier removals that are still recoverable.
 - **追蹤訂閱** supports Instagram accounts and saved posts with an authorized
   session, and JMComic works. **快速設定** shows storage status and lets you
   choose enabled sources. Configure credentials on the server.
@@ -72,18 +79,30 @@ Only layout, appearance and the tab privacy preference are saved in local
 storage. Token-protected browser sessions expire after 12 hours, on logout
 or on server restart. The server retains at most 64 sessions.
 
-The WebUI sends searches to `POST /api/assets/search` in the request body.
-It accepts the same fields as `GET /api/assets`. The server limits JSON
+The WebUI sends searches in the body of `POST /api/works/query`.
+Choose `view: "works"` or `view: "members"` and optionally a `work_id`.
+Each page returns a count unit, matching cards and forward/backward cursors.
+A filtered total may be unknown. A cursor is tied to its filters and revision.
+On a stale cursor the gallery can resume at an item ID. Normal browsing
+retains two batches of up to 48 cards each. Low-memory or metered devices
+request at most 24 per batch. Data saver and 2G disable automatic paging.
+The original `POST /api/assets/search` and `GET /api/assets` retain offset paging. The server limits JSON
 requests to 1 MiB. Job results expose counts and asset IDs. Retry inputs
 stay in SQLite, and job URLs in the browser omit the query string. The CLI
 server disables access logging. Check proxy logging separately.
 
-The library revalidates pages against SQLite changes and holds up to
+The legacy asset API revalidates pages against SQLite changes and holds up to
 64 compressed and plain response pairs within a 4 MiB payload budget.
 `GET /api/status` and `GET /api/assets` support conditional reads with
 `If-None-Match`. Hidden tabs stop polling. Thumbnail generation shares
 identical requests and runs up to two image decoders and one video decoder
-concurrently. Install `ffmpeg` for video thumbnails. A missing decoder
+concurrently. With `MEDIAGENT_RESOURCE_MODE=auto`, hosts reporting at most
+two CPUs share one decoder. Set `low` to enforce that limit on a small
+container or `standard` for the normal limits. Thumbnail cache writes stop
+when the startup inventory and new writes reach `MEDIAGENT_THUMBNAIL_CACHE_MIB`
+(default 256, zero disables writes). Startup cleanup skips recent files
+for 60 seconds, so lowering the budget can take another restart to take effect.
+Install `ffmpeg` for video thumbnails. A missing decoder
 leaves a placeholder, and the original stays available in the preview
 or as a download.
 
@@ -180,15 +199,62 @@ repair mode. `--overwrite` deliberately replaces selected files on every
 invocation and may repeat earlier chapters when bounded; use revalidation for
 a resumable historical check. Schema 16 introduced album/chapter checkpoints without
 assuming old Favorites observations mean downloaded media, moving files or
-reviving removed/purged content. V2 retains schema 19 and enables SQLite WAL. Stop all writers and back up the complete database before upgrading. Validate a copy first.
-Rollback requires matching code/database backups; no schema downgrade is provided.
+reviving removed/purged content.
+
+## Upgrade a V1 library
+
+V2 uses SQLite schema 20 with WAL. Stop all writers, including scheduled jobs.
+Back up your database with its current WAL, managed files and trash together.
+Keep the matching V1 release. Set `MEDIAGENT_DB_PATH` to the existing database.
+Run the read-only check before launching any other V2 command, then create
+a verified copy at an unused path in an existing directory.
+
+```sh
+uv run --locked mediagent migrate --dry-run --json
+uv run --locked mediagent migrate --output ./data/mediagent-v2.sqlite3 --json
+```
+
+The copy command uses SQLite backup, checks the migrated links and prepares
+the gallery index. It never moves media. Review the counts and `needs_review`.
+Update `MEDIAGENT_DB_PATH` to point to the copy before starting V2. Both
+databases reference the same media, so run only one writer. Never run V1
+against schema 20. To roll back, preserve any new files and changes first,
+then restore the matching program, database and media snapshot together.
+
+Normal initialization on schema 19 saves a sibling
+`*.before-v20-*.sqlite3` before an in-place upgrade. Allow room for the backup,
+new tables, indexes and WAL. Retrying an interrupted backfill preserves
+committed IDs. Resolve unfinished V1 operations in V1 before upgrading.
+V2 keeps legacy asset IDs, aliases, provenance, tags and content tombstones.
+Ambiguous historical groups remain readable and are marked for review.
+The server refuses changes that could affect an unrelated source.
+
+## How works and storage interact
+
+The library shows one card per work by default. Individual items have stable
+IDs. Multiple items can reference one managed file (Entry). Entries can
+share identical bytes (Blob) while keeping different presentation paths.
+The final active reference moves a file to trash. An expired reference
+cannot delete bytes still used by another active or recoverable item.
+
+`POST /api/works/actions` accepts an operation ID, an action and targets.
+Each target specifies `work_id`, `expected_revision` and `scope` (`work` or
+`members`). The latter requires explicit `member_ids`. Use `dry_run: true`
+to preview, then resubmit the same targets and revision to confirm.
+Retries use the same operation ID. Stale or ambiguous scopes fail closed.
+Legacy tools continue to work for unambiguous assets. Use scoped operations
+if a legacy write returns `scope_conflict`.
+
+For repeatable local timings run `uv run --locked python -m tests.benchmark_works`
+and add `--single-work --sizes 100000` for a large member list. These
+synthetic measurements cover metadata and exclude network and decoding.
 
 Local files are copied into the managed library. Directories are scanned
 recursively without following symbolic links; original files are left unchanged.
 For one imported or downloaded item, the normal output includes its Asset ID;
 use `--json` to inspect every Asset ID returned by a batch operation.
 
-Remove moves every active representation of an Asset below `.trash/mediagent/`
+For unambiguous legacy CLI targets, remove moves active representations below `.trash/mediagent/`
 and records the operation in SQLite. Restore returns all recoverable representations, including when some files in the same Asset remain active.
 Purge permanently
 deletes removed content older than `MEDIAGENT_TRASH_RETENTION_DAYS` while
