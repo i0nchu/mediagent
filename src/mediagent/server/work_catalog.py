@@ -39,10 +39,10 @@ def _fields(*values: str | None) -> str:
     return "\n".join(value.casefold() for value in values if value)
 
 
-def _origin_text(platform: str, author: str | None, remote_id: str) -> str:
+def _origin_text(platform: str, author: str | None, remote_id: str, original: str | None) -> str:
     # Old IDs can contain a private path, or URL parameters. Never index them.
     key = remote_id if re.fullmatch(r"[\w.:-]{1,256}", remote_id or "") else None
-    return _fields(platform, author, key)
+    return _fields(platform, author, key, _filename(None, original, None, None) if original else None)
 
 
 def _tag_index(work: str, member: str) -> str:
@@ -70,6 +70,10 @@ def _filename(override: str | None, original: str | None, path: str | None, rela
         stored = Path(asset_media._basename(path, relative) or "")
         if name == stored.stem:
             return name + _visible_suffix(stored, original)
+        # Automatic labels store a complete filename. Preserve a compatible
+        # source extension per member, just as a later manual rename would.
+        if original and Path(original).suffix and stored.suffix and name.endswith(stored.suffix):
+            return Path(name).stem + _visible_suffix(stored, original)
     return name
 
 
@@ -308,7 +312,8 @@ _ORIGINS = """
         WHERE m.single OR NOT EXISTS (SELECT 1 FROM member_files mf WHERE mf.member_id=m.id)
     )
     SELECT t.id, t.media_item_id, t.state, lower(mi.platform),
-           origin_text(mi.platform,mi.author_name,mi.remote_id)
+           origin_text(mi.platform,mi.author_name,mi.remote_id,
+                       CASE WHEN lower(mi.platform)='local' THEN original_name(mi.metadata_json) END)
     FROM mapped t CROSS JOIN media_items mi ON mi.id=t.media_item_id
 """
 
@@ -384,7 +389,7 @@ def refresh(db_path: Path, *, batch_size: int = 512) -> None:
             con.execute("PRAGMA cache_size=-8192")
             asset_media._register_filters(con)
             con.create_function("card_name", 4, _filename)
-            con.create_function("origin_text", 3, _origin_text)
+            con.create_function("origin_text", 4, _origin_text)
             con.create_function("tag_index", 2, _tag_index)
             con.create_function("is_favorite", 1, lambda s: _FAVORITE in _tags(s))
             con.execute("BEGIN IMMEDIATE")
