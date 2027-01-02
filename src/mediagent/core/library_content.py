@@ -185,7 +185,7 @@ def adopt_media_file(db_path: Path, *, file_id: int) -> dict[str, Any]:
     entry_content_changed = False
     inactive_asset_id: str | None = None
 
-    from mediagent.core import works
+    from mediagent.core import auto_naming, works
 
     with db.connect(db_path) as connection:
         blocked = works.suppressed(connection, row["media_item_id"], row["file_key"])
@@ -398,7 +398,7 @@ def adopt_media_file(db_path: Path, *, file_id: int) -> dict[str, Any]:
                 bytes_reclaimed = int(row.get("size_bytes") or 0)
         entry_id = f"entry_{uuid.uuid4().hex}"
         with db.connect(db_path) as connection:
-            connection.execute(
+            created = connection.execute(
                 """
                 INSERT OR IGNORE INTO library_entries (
                     id, content_blob_id, presentation_key, state, local_path,
@@ -408,6 +408,10 @@ def adopt_media_file(db_path: Path, *, file_id: int) -> dict[str, Any]:
                 """,
                 (entry_id, blob_id, key, str(current_path), relative_path, now, now),
             )
+            if created.rowcount == 1:
+                auto_naming.name_new_entry(
+                    connection, entry_id, file_id, key, current_path, row.get("mime_type"),
+                )
             selected = connection.execute(
                 """
                 SELECT id, state, local_path, library_relative_path, trash_path,

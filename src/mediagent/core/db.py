@@ -72,6 +72,13 @@ def initialize_database(db_path: Path, *, recovery_copy: bool = True) -> dict[st
             connection.commit()
             works.drain(connection)
             work_migration.verify(connection)
+        # Older libraries may contain downloaded files awaiting first adoption.
+        # Record this boundary once, before any new imports. Never rename those
+        # historical files during a later scan, repair, or upgrade.
+        connection.execute("""
+            INSERT OR IGNORE INTO schema_meta(key,value)
+            SELECT 'short_names_after_file_id', COALESCE(MAX(id),0) FROM media_files
+        """)
         connection.execute(
             """
             INSERT INTO schema_meta (key, value)

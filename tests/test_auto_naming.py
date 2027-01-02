@@ -27,7 +27,7 @@ class AutoNamingTests(unittest.TestCase):
         source = source or name
         db.upsert_media_item(self.db, {
             "platform": "example", "remote_id": source, "status": "downloaded",
-            "media_type": "comic" if folder.startswith("comic") else mime.split("/")[0],
+            "media_type": "comic" if folder.startswith("comic") else (mime or "unknown").split("/")[0],
         })
         path = self.library / folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -53,8 +53,17 @@ class AutoNamingTests(unittest.TestCase):
             configured_library_roots=[], data_dir=self.root / "data", dry_run=False,
         )
 
+    def legacy_library(self):
+        # Simulate a library from before default short names, without a
+        # projection or a recorded boundary for existing imports.
+        with db.connect(self.db) as con:
+            con.execute("UPDATE library_entries SET display_name_override=NULL")
+            con.execute("DELETE FROM schema_meta WHERE key='short_names_after_file_id'")
+        db.initialize_database(self.db)
+
     def test_opt_in_is_atomic_idempotent_and_never_queues_dedup_or_resync(self):
         before = self.add("old.jpg", b"old")
+        self.legacy_library()
         auto_naming.configure(self.db, False)
         self.assertFalse(self.process())
         self.assertEqual(auto_naming.status(self.db), {"enabled": False, "pending": 0, "named": 0, "failed": 0})
@@ -324,6 +333,7 @@ class AutoNamingTests(unittest.TestCase):
         source = self.root / "Misty-Mountains.JPG"
         Image.new("RGB", (8, 8), "blue").save(source)
         self.import_file(source)
+        self.legacy_library()
         auto_naming.configure(self.db, True)
         new = self.add("second.jpg")
         self.assertTrue(self.process())
@@ -338,6 +348,7 @@ class AutoNamingTests(unittest.TestCase):
         Image.new("RGB", (8, 8), "blue").save(first)
         Image.new("RGB", (8, 8), "red").save(second)
         self.import_file(first)
+        self.legacy_library()
         work_catalog.refresh(self.db)
         auto_naming.configure(self.db, True)
         self.import_file(second)
@@ -349,6 +360,7 @@ class AutoNamingTests(unittest.TestCase):
     def test_cold_managed_names_and_manual_names_reserve_codes_but_not_the_entry_itself(self):
         original = self.add("Misty-Mountains.jpg")
         manual = self.add("manual.jpg")
+        self.legacy_library()
         auto_naming.configure(self.db, True)
         new = self.add("second.jpg")
         first_code = auto_naming._code(new + ":1")
@@ -395,10 +407,76 @@ class AutoNamingTests(unittest.TestCase):
         auto_naming.configure(self.db, True)
         self.assertFalse(self.process())
         self.assertEqual(self.entry(entry)["display_name_override"], "misty-mountains.jpg")
-        self.assertIsNone(self.entry(remote)["display_name_override"])
+        short = self.entry(remote)["display_name_override"]
+        self.assertRegex(short, r"^photo-[0-9a-f]{6}\.jpg$")
+        card, = work_catalog.query_works(self.db, query=local.name)["assets"]
+        self.assertRegex(card["filename"], r"^photo-[0-9a-f]{6}\.JPEG$")
         self.assertCountEqual([row["filename"] for row in work_catalog.query_works(self.db)["assets"]],
-                              ["misty-mountains.jpg", local.name, "20261231__example__42__p1.jpg"])
+                              ["misty-mountains.jpg", card["filename"], short])
         self.suggest.assert_called_once()
+
+    def test_short_names_are_immediate_without_installing_or_running_the_model(self):
+        for name, mime, kind in (
+            ("海邊.jpg", "image/jpeg", "photo"), ("影片.mp4", "video/mp4", "video"),
+            ("音訊.mp3", "audio/mpeg", "audio"), ("漫畫.cbz", "application/vnd.comicbook+zip", "comic"),
+            ("file.bin", "application/octet-stream", "file"), ("missing.png", None, "photo"),
+        ):
+            with self.subTest(name=name):
+                key = self.add(name, mime=mime)
+                entry = self.entry(key)
+                label = Path(entry["display_name_override"])
+                self.assertRegex(label.stem, rf"^{kind}-[0-9a-f]{{6}}$")
+                self.assertEqual(label.suffix, Path(name).suffix)
+                self.assertEqual(Path(entry["local_path"]).name, name)
+        page = self.add("01.jpg", folder="comic-pages")
+        subtitle = self.add("subtitles.srt", mime="application/x-subrip")
+        self.assertIsNone(self.entry(page)["display_name_override"])
+        self.assertIsNone(self.entry(subtitle)["display_name_override"])
+        self.assertFalse(self.process())
+        with db.connect(self.db) as con:
+            self.assertFalse(db._table_exists(con, "auto_naming_queue"))
+        self.suggest.assert_not_called()
+
+    def test_short_code_collision_rolls_over_without_growing_or_renaming_duplicates(self):
+        self.add("PHOTO-ffffff.JPEG")
+        self.legacy_library()
+        with patch.object(auto_naming, "_code", return_value="ffffff"):
+            a = self.add("one.jpg", b"one")
+            b = self.add("two.jpg", b"two")
+            self.assertEqual(self.add("another.jpg", b"one"), a)
+        self.assertEqual(self.entry(a)["display_name_override"], "photo-000000.jpg")
+        self.assertEqual(self.entry(b)["display_name_override"], "photo-000001.jpg")
+        library_content.rename_entry(self.db, entry_id=b, name="my-photo.jpg", library_root=self.library)
+        db.initialize_database(self.db)
+        self.assertEqual(self.add("again.jpg", b"two"), b)
+        self.assertEqual(self.entry(b)["display_name_override"], "my-photo")
+        self.assertEqual(self.entry(a)["display_name_override"], "photo-000000.jpg")
+
+    def test_upgrade_does_not_name_historical_files_first_adopted_after_restart(self):
+        db.upsert_media_item(self.db, {
+            "platform": "example", "remote_id": "earlier", "status": "downloaded", "media_type": "photo",
+        })
+        self.library.mkdir()
+        files = []
+        for name in ("legacy.jpg", "backfill.jpg"):
+            path = self.library / name
+            path.write_bytes(name.encode())
+            checksum, size = library_content.sha256_checksum(path)
+            files.append(db.upsert_media_file(
+                self.db, platform="example", remote_id="earlier", file_key=name, remote_url=None,
+                local_path=str(path), mime_type="image/jpeg", size_bytes=size, status="downloaded",
+                checksum=checksum, library_relative_path=name,
+            )["id"])
+        self.legacy_library()
+        newer = self.add("new.jpg")
+        db.initialize_database(self.db)
+        for enabled, file_id in enumerate(files):
+            auto_naming.configure(self.db, bool(enabled))
+            entry = library_content.adopt_media_file(self.db, file_id=file_id)["entry_id"]
+            self.assertIsNone(self.entry(entry)["display_name_override"])
+        self.assertFalse(self.process())
+        self.assertRegex(self.entry(newer)["display_name_override"], r"^photo-[0-9a-f]{6}\.jpg$")
+        self.suggest.assert_not_called()
 
     def test_companions_and_comic_pages_are_not_captioned(self):
         auto_naming.configure(self.db, True)

@@ -1,8 +1,9 @@
-"""Opt-in, entry-scoped display names. The intake path only queues new identities."""
+"""Short display names at intake and optional, offline captions for new entries."""
 
 from __future__ import annotations
 
 import hashlib
+import mimetypes
 import re
 import sqlite3
 import stat
@@ -22,7 +23,8 @@ _ORIGINAL = "CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json
 
 
 def _ensure_name_indexes(con: sqlite3.Connection) -> None:
-    # Also upgrades already-enabled installations on the first queued job.
+    con.execute("""CREATE INDEX IF NOT EXISTS naming_labels ON library_entries(display_name_override COLLATE NOCASE)
+                   WHERE display_name_override IS NOT NULL""")
     con.execute(f"""CREATE INDEX IF NOT EXISTS naming_paths ON library_entries({_BASENAME} COLLATE NOCASE)
                     WHERE state='active' AND display_name_override IS NULL""")
     con.execute(f"""CREATE INDEX IF NOT EXISTS naming_originals ON media_items(({_ORIGINAL}) COLLATE NOCASE)
@@ -44,8 +46,6 @@ CREATE TABLE IF NOT EXISTS auto_naming_queue (
     lease_until INTEGER NOT NULL DEFAULT 0, token TEXT
 );
 CREATE INDEX IF NOT EXISTS naming_ready ON auto_naming_queue(lease_until);
-CREATE INDEX IF NOT EXISTS naming_labels ON library_entries(display_name_override COLLATE NOCASE)
-    WHERE display_name_override IS NOT NULL;
 CREATE TRIGGER IF NOT EXISTS naming_insert AFTER INSERT ON library_entries
 WHEN (SELECT enabled FROM auto_naming WHERE id=1) AND NEW.state='active'
     AND NEW.display_name_override IS NULL AND NEW.presentation_key NOT LIKE 'comic-source:%'
@@ -225,12 +225,54 @@ def _taken(con: sqlite3.Connection, entry_id: str, title: str, suffix: str) -> b
     """, {"name": title + suffix, "title": title, "suffix": suffix, "id": entry_id}).fetchone() is not None
 
 
-def _label(con: sqlite3.Connection, entry_id: str, stem: str, suffix: str) -> str:
+def _suffixes(suffix: str) -> tuple[str, ...]:
     # A single .jpg entry may be presented as .JPEG for one of its sources.
-    suffixes = (".jpg", ".jpeg", ".jpe") if normalize_extension(suffix) == ".jpg" else (suffix,)
+    return (".jpg", ".jpeg", ".jpe") if normalize_extension(suffix) == ".jpg" else (suffix,)
+
+
+def name_new_entry(con: sqlite3.Connection, entry_id: str, file_id: int, key: str,
+                   path: Path, mime_type: str | None) -> None:
+    """Called only for a successful INSERT, under the same SQLite writer lock."""
+    suffix = path.suffix.lower()
+    mime = (mime_type or "").partition(";")[0].strip().lower()
+    if (key.startswith("comic-source:") or suffix in {".srt", ".vtt", ".ass", ".ssa", ".sub"}
+            or mime in {"text/vtt", "application/x-subrip"}):
+        return
+    cutoff = con.execute("SELECT value FROM schema_meta WHERE key='short_names_after_file_id'").fetchone()
+    queued = db._table_exists(con, "auto_naming_queue")
+    if not cutoff or file_id <= int(cutoff[0]):
+        if queued:
+            con.execute("DELETE FROM auto_naming_queue WHERE entry_id=?", (entry_id,))
+        return
+    # The VLM trigger and this fallback are mutually exclusive, including when
+    # another connection toggles the model while a download is in flight.
+    if queued and con.execute("SELECT 1 FROM auto_naming_queue WHERE entry_id=?", (entry_id,)).fetchone():
+        return
+    if suffix and not re.fullmatch(r"\.[a-z0-9]{1,10}", suffix):
+        return
+    if key.startswith("comic:") or suffix == ".cbz":
+        kind = "comic"
+    else:
+        family = mime.partition("/")[0]
+        if family not in {"image", "video", "audio"}:
+            family = (mimetypes.guess_type("media" + suffix)[0] or "").partition("/")[0]
+        kind = {"image": "photo", "video": "video", "audio": "audio"}.get(family, "file")
+
+    _ensure_name_indexes(con)
+    # Probe other six-digit codes on collision. Never append a second suffix.
+    start = int(_code(entry_id), 16)
+    for offset in range(32):
+        title = f"{kind}-{(start + offset) % (1 << 24):06x}"
+        if not any(_taken(con, entry_id, title, ext) for ext in _suffixes(suffix)):
+            con.execute("UPDATE library_entries SET display_name_override=? WHERE id=?",
+                        (title + path.suffix, entry_id))
+            return
+
+
+def _label(con: sqlite3.Connection, entry_id: str, stem: str, suffix: str) -> str:
     for i in range(8):
         title = stem if not i else stem + "-" + _code(f"{entry_id}:{i}")
-        if not any(_taken(con, entry_id, title, ext) for ext in suffixes):
+        if not any(_taken(con, entry_id, title, ext) for ext in _suffixes(suffix)):
             return title + suffix
     raise ValueError("Display name conflict")
 
