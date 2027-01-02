@@ -74,10 +74,13 @@ async page => {
     await wait("#naming-on");
     assert(!namingChanges.length && (await ui.locator("#naming-status").innerText()).includes("310 MB"),
       "Settings installed a pack without consent or hid its size");
+    assert((await ui.locator("#naming-status").innerText()).includes("使用短名"),"Missing default filename policy");
     await click("#naming-on");
     await wait("#naming-off");
+    assert((await ui.locator("#naming-status").innerText()).includes("依內容命名"),"Missing model status");
     await click("#naming-off");
     await wait("#naming-on");
+    assert((await ui.locator("#naming-status").innerText()).includes("使用短名"),"Disabling must return to short names");
     assert(namingChanges.join() === "true,false","Naming control changed other settings");
     await key("Escape");
     await wait("[data-open=setup]:focus");

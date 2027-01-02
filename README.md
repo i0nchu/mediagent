@@ -163,7 +163,15 @@ as llama.cpp, set `MEDIAGENT_LLM_PROVIDER=openai_compatible` and configure
 `MEDIAGENT_OPENAI_BASE_URL`, `MEDIAGENT_OPENAI_MODEL`, and the optional API key,
 timeout, and maximum output tokens shown in `.env.example`.
 
-### Optional offline English filenames
+### English filenames and optional offline captions
+
+New files get a short English name in the library and on download, such as
+`photo-a3f921.jpg` or `video-b821fc.mp4`. The prefix is `photo`, `video`,
+`audio`, `comic` or `file`. A collision changes the six hexadecimal digits
+without lengthening the name. This works immediately with the CLI alone,
+without downloading a model or decoding the media. Comic pages and subtitles
+stay with their parent. Existing entries, including shared files, keep their
+names through upgrades, repeat imports and recovery.
 
 Open **快速設定 → 離線英文命名** and choose **下載並啟用**. This action takes
 effect independently of the provider settings. It downloads a pinned CPU
@@ -185,10 +193,8 @@ and on a filesystem that allows the runtime to execute.
   server processes one at a time, including CLI imports into the same library.
   Files collected while the server is stopped wait for its next start.
   Disabling drops pending work and keeps previous names and the local pack.
-  While disabled, new local imports use the original filename in the gallery.
-  Remote items use the managed filename, typically
-  `YYYYMMDD__platform__remote-id__part.ext`. These names can be non-English
-  or repeat across directories. Re-enabling skips files from this period.
+  While disabled, new files receive short names. Re-enabling skips files
+  from this period.
   To release disk space, disable naming, stop the server and remove just the
   installed model pack under the data directory.
 - A short-lived CPU process uses two threads and sees one metadata-free
@@ -202,7 +208,7 @@ and on a filesystem that allows the runtime to execute.
   stay intact. Local imports remain searchable by original filename. Shared
   files use one name. The model can misidentify subjects, so click the name to
   correct it. A manual rename takes priority and can change the managed path.
-- If an automatic name is taken, the new name gets a stable six-character
+- If a model-generated caption is taken, the new name gets a stable six-character
   suffix, for example `glowing-jellyfish-a3f921.png`. The lookup ignores ASCII
   case and groups `.jpg`, `.jpeg` and `.jpe` together. If all seven suffixes
   are taken, the file keeps its previous name and the job counts as failed.

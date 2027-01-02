@@ -4,12 +4,12 @@ const namingOn = $("#naming-on"), namingOff = $("#naming-off");
 const namingOpen = () => $("#setup").open && namingPanel.open && !document.hidden && !curtain.open;
 let namingTimer, namingRequest = 0;
 function namingMessage(data) {
-  if (!data.supported) return "此主機尚不支援本機模型。";
+  if (!data.supported) return "使用短名 · 此主機尚不支援本機模型";
   if (data.installing) return "正在安裝並驗證模型，可關閉設定。";
   if (data.error === "pack_unavailable") return "無法載入模型。請檢查連線、磁碟空間及檔案權限後重試。";
   if (data.error) return "命名已暫停，請重試。";
-  if (!data.enabled) return data.installed ? "已停用 · 模型已安裝" : "首次下載約 310 MB · SmolVLM 256M";
-  return "已啟用 · 已命名 "+data.named+(data.pending ? " · 等待 "+data.pending : "")+
+  if (!data.enabled) return data.installed ? "使用短名 · 模型已安裝" : "使用短名 · 首次下載約 310 MB · SmolVLM 256M";
+  return "依內容命名 · 已命名 "+data.named+(data.pending ? " · 等待 "+data.pending : "")+
     (data.failed ? " · 保留原名 "+data.failed : "");
 }
 async function updateNaming(enabled) {
