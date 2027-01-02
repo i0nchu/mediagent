@@ -256,6 +256,10 @@ def process_one(db_path: Path, data_dir: Path, library_dir: Path) -> bool:
             pass
         if name:
             con.execute("UPDATE library_entries SET display_name_override=? WHERE id=?", (name, entry_id))
+            # The validated snapshot has no pending changes for this asset.
+            # This display-only write triggers work_pending but cannot change
+            # membership. Invalidate its cards without blocking media reads.
+            con.execute("DELETE FROM work_pending WHERE asset_id=? AND legacy=0", (snapshot.entry["asset_id"],))
             con.execute("""
                 UPDATE works SET revision=revision+1 WHERE id IN (
                     SELECT m.work_id FROM member_entries e JOIN work_members m ON m.id=e.member_id

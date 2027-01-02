@@ -55,10 +55,33 @@ def member_filename(db_path: Path, member_id: str, entry_id: str, fallback: str)
     with db.connect(db_path) as con:
         if not db._table_exists(con, "work_cards"):
             return fallback
-        row = con.execute("""
-            SELECT filename FROM work_cards WHERE member_id=? AND entry_id=? AND state='active'
+        card = con.execute("""
+            SELECT filename FROM work_cards c WHERE member_id=? AND entry_id=? AND state='active'
+              AND NOT EXISTS (SELECT 1 FROM work_dirty d WHERE d.work_id=c.work_id)
         """, (member_id, entry_id)).fetchone()
-    return row[0] if row else fallback
+        if card:
+            return card[0]
+        # A background label can arrive while the preview is open. Resolve only
+        # this member with the same source scope as the gallery, without writes.
+        row = con.execute(f"""
+            WITH batch_members AS (
+                SELECT m.id,m.work_id,m.state,NOT EXISTS (
+                    SELECT 1 FROM work_members s WHERE s.work_id=m.work_id
+                    AND s.state IN ('active','removed') AND s.id!=m.id
+                ) AS single
+                FROM work_members m WHERE m.id=? AND m.state='active'
+            ), mapped AS ({_MAPPED})
+            SELECT e.display_name_override,e.local_path,e.library_relative_path,
+                   (SELECT mi.metadata_json FROM mapped o CROSS JOIN media_items mi ON mi.id=o.media_item_id
+                    WHERE lower(mi.platform)='local' ORDER BY o.media_item_id LIMIT 1) AS metadata
+            FROM batch_members m JOIN member_entries link ON link.member_id=m.id
+            JOIN library_entries e ON e.id=link.entry_id
+            WHERE e.id=? AND e.state='active' AND link.role IN ('original','primary','comic_archive')
+        """, (member_id, entry_id)).fetchone()
+    if not row:
+        return fallback
+    return _filename(row["display_name_override"], asset_media._original_name(row["metadata"]),
+                     row["local_path"], row["library_relative_path"]) or member_id
 
 
 def _filename(override: str | None, original: str | None, path: str | None, relative: str | None) -> str:
@@ -299,9 +322,7 @@ def rename_member(db_path: Path, library_root: Path, work_id: str, member_id: st
 
 # The projection never sees file_key, local directories, download context or source URLs.
 # A source linked to one member must not match a sibling's filters.
-_ORIGINS = """
-    INSERT INTO card_origins(member_id,source_id,state,platform,lookup)
-    WITH mapped AS (
+_MAPPED = """
         SELECT m.id, m.state, f.media_item_id
         FROM batch_members m
         CROSS JOIN member_files ref ON ref.member_id=m.id
@@ -310,7 +331,11 @@ _ORIGINS = """
         SELECT m.id, m.state, s.media_item_id
         FROM batch_members m CROSS JOIN work_sources s ON s.work_id=m.work_id
         WHERE m.single OR NOT EXISTS (SELECT 1 FROM member_files mf WHERE mf.member_id=m.id)
-    )
+"""
+
+_ORIGINS = f"""
+    INSERT INTO card_origins(member_id,source_id,state,platform,lookup)
+    WITH mapped AS ({_MAPPED})
     SELECT t.id, t.media_item_id, t.state, lower(mi.platform),
            origin_text(mi.platform,mi.author_name,mi.remote_id,
                        CASE WHEN lower(mi.platform)='local' THEN original_name(mi.metadata_json) END)
