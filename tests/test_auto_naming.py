@@ -320,6 +320,86 @@ class AutoNamingTests(unittest.TestCase):
         self.assertRegex(self.entry(audio)["display_name_override"], r"^audio-[0-9a-f]{6}\.mp3$")
         self.assertEqual([call.args[2] for call in self.suggest.call_args_list], ["image", "image", "video"])
 
+    def test_local_original_reserves_its_name_before_the_first_gallery_query(self):
+        source = self.root / "Misty-Mountains.JPG"
+        Image.new("RGB", (8, 8), "blue").save(source)
+        self.import_file(source)
+        auto_naming.configure(self.db, True)
+        new = self.add("second.jpg")
+        self.assertTrue(self.process())
+        with db.connect(self.db) as con:
+            self.assertFalse(db._table_exists(con, "work_cards"))
+        self.assertRegex(self.entry(new)["display_name_override"], r"^misty-mountains-[0-9a-f]{6}\.jpg$")
+        self.assertEqual(work_catalog.query_works(self.db, query=source.name)["assets"][0]["filename"], source.name)
+
+    def test_visible_jpeg_suffix_is_checked_even_when_storage_uses_jpg(self):
+        first = self.root / "MISTY-mountains.jpeg"
+        second = self.root / "second.JPEG"
+        Image.new("RGB", (8, 8), "blue").save(first)
+        Image.new("RGB", (8, 8), "red").save(second)
+        self.import_file(first)
+        work_catalog.refresh(self.db)
+        auto_naming.configure(self.db, True)
+        self.import_file(second)
+        self.assertTrue(self.process())
+        item, = work_catalog.query_works(self.db, query=second.name)["assets"]
+        self.assertRegex(item["filename"], r"^misty-mountains-[0-9a-f]{6}\.JPEG$")
+        self.assertTrue(self.entry(item["entry_id"])["local_path"].endswith(".jpg"))
+
+    def test_cold_managed_names_and_manual_names_reserve_codes_but_not_the_entry_itself(self):
+        original = self.add("Misty-Mountains.jpg")
+        manual = self.add("manual.jpg")
+        auto_naming.configure(self.db, True)
+        new = self.add("second.jpg")
+        first_code = auto_naming._code(new + ":1")
+        library_content.rename_entry(self.db, entry_id=manual, name=f"misty-mountains-{first_code}.jpg",
+                                     library_root=self.library)
+        self.assertTrue(self.process())
+        expected = "misty-mountains-" + auto_naming._code(new + ":2") + ".jpg"
+        self.assertEqual(self.entry(new)["display_name_override"], expected)
+        self.assertIsNone(self.entry(original)["display_name_override"])
+        self.suggest.return_value = "green-valley"
+        own = self.add("green-valley.jpg")
+        self.assertTrue(self.process())
+        self.assertEqual(self.entry(own)["display_name_override"], "green-valley.jpg")
+
+    def test_existing_queue_upgrades_indexes_and_exhausted_codes_keep_original(self):
+        auto_naming.configure(self.db, True)
+        first = self.add("first.jpg")
+        self.assertTrue(self.process())
+        with db.connect(self.db) as con:
+            con.execute("DROP INDEX naming_paths")
+            con.execute("DROP INDEX naming_originals")
+        next_entry = self.add("second.jpg")
+        self.assertTrue(self.process())
+        with db.connect(self.db) as con:
+            self.assertEqual(con.execute("""SELECT count(*) FROM sqlite_master WHERE type='index'
+                AND name IN ('naming_paths','naming_originals')""").fetchone()[0], 2)
+        last = self.add("third.jpg")
+        with patch.object(auto_naming, "_code", return_value=auto_naming._code(next_entry + ":1")) as code:
+            self.assertTrue(self.process())
+        self.assertEqual(code.call_count, 7)
+        self.assertEqual(self.entry(first)["display_name_override"], "misty-mountains.jpg")
+        self.assertIsNone(self.entry(last)["display_name_override"])
+        self.assertEqual(auto_naming.status(self.db)["failed"], 1)
+
+    def test_disabled_naming_preserves_prior_labels_and_does_not_catch_up(self):
+        auto_naming.configure(self.db, True)
+        entry = self.add("first.jpg")
+        self.assertTrue(self.process())
+        auto_naming.configure(self.db, False)
+        local = self.root / "假日.JPEG"
+        Image.new("RGB", (8, 8), "green").save(local)
+        self.import_file(local)
+        remote = self.add("20261231__example__42__p1.jpg")
+        auto_naming.configure(self.db, True)
+        self.assertFalse(self.process())
+        self.assertEqual(self.entry(entry)["display_name_override"], "misty-mountains.jpg")
+        self.assertIsNone(self.entry(remote)["display_name_override"])
+        self.assertCountEqual([row["filename"] for row in work_catalog.query_works(self.db)["assets"]],
+                              ["misty-mountains.jpg", local.name, "20261231__example__42__p1.jpg"])
+        self.suggest.assert_called_once()
+
     def test_companions_and_comic_pages_are_not_captioned(self):
         auto_naming.configure(self.db, True)
         page = self.add("p1.jpg", folder="comic-pages", source="series")

@@ -12,6 +12,21 @@ from uuid import uuid4
 
 from mediagent.core import db, work_actions, works
 from mediagent.core.filesystem import lexical_path, require_safe_path
+from mediagent.core.storage import normalize_extension
+
+
+# Use native SQLite expressions so CLI writers need no registered functions.
+# Trim the trailing run of non-separators to find the basename on either OS.
+_BASENAME = "substr(local_path,length(rtrim(local_path,replace(replace(local_path,'/',''),char(92),'')))+1)"
+_ORIGINAL = "CASE WHEN json_valid(metadata_json) THEN json_extract(metadata_json,'$.local.original_name') END"
+
+
+def _ensure_name_indexes(con: sqlite3.Connection) -> None:
+    # Also upgrades already-enabled installations on the first queued job.
+    con.execute(f"""CREATE INDEX IF NOT EXISTS naming_paths ON library_entries({_BASENAME} COLLATE NOCASE)
+                    WHERE state='active' AND display_name_override IS NULL""")
+    con.execute(f"""CREATE INDEX IF NOT EXISTS naming_originals ON media_items(({_ORIGINAL}) COLLATE NOCASE)
+                    WHERE lower(platform)='local'""")
 
 
 # Adoption commits an Entry before attaching the source and its representation.
@@ -98,6 +113,7 @@ def _claim(con: sqlite3.Connection) -> tuple[str, str] | None:
     con.execute("BEGIN IMMEDIATE")
     if _operation_pending(con):
         return None
+    _ensure_name_indexes(con)
     if not con.execute("""
         UPDATE auto_naming_queue SET token=?,lease_until=unixepoch()+900
         WHERE entry_id=? AND lease_until<=unixepoch()
@@ -189,24 +205,33 @@ def _code(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()[:6]
 
 
+def _taken(con: sqlite3.Connection, entry_id: str, title: str, suffix: str) -> bool:
+    # Cards are optional and can be stale. Check the ledger directly, including
+    # bare manual titles and local names that differ from the managed basename.
+    return con.execute(f"""
+        SELECT 1 FROM library_entries WHERE display_name_override IS NOT NULL
+          AND display_name_override COLLATE NOCASE IN (:name,:title)
+          AND (display_name_override=:name COLLATE NOCASE
+               OR substr(local_path,-length(:suffix))=:suffix COLLATE NOCASE)
+        UNION ALL
+        SELECT 1 FROM library_entries WHERE state='active' AND display_name_override IS NULL
+          AND {_BASENAME}=:name COLLATE NOCASE AND id!=:id
+        UNION ALL
+        SELECT 1 FROM media_items mi CROSS JOIN media_files f ON f.media_item_id=mi.id
+        CROSS JOIN library_entries e ON e.id=f.library_entry_id
+        WHERE lower(mi.platform)='local' AND ({_ORIGINAL})=:name COLLATE NOCASE
+          AND e.state='active' AND e.display_name_override IS NULL AND e.id!=:id
+        LIMIT 1
+    """, {"name": title + suffix, "title": title, "suffix": suffix, "id": entry_id}).fetchone() is not None
+
+
 def _label(con: sqlite3.Connection, entry_id: str, stem: str, suffix: str) -> str:
+    # A single .jpg entry may be presented as .JPEG for one of its sources.
+    suffixes = (".jpg", ".jpeg", ".jpe") if normalize_extension(suffix) == ".jpg" else (suffix,)
     for i in range(8):
         title = stem if not i else stem + "-" + _code(f"{entry_id}:{i}")
-        name = title + suffix
-        # Manual overrides can be bare titles. Only collide with those when
-        # their underlying file has the same extension.
-        if con.execute("""
-            SELECT 1 FROM library_entries WHERE display_name_override IS NOT NULL
-            AND display_name_override COLLATE NOCASE IN (:name,:title)
-            AND (display_name_override=:name COLLATE NOCASE
-                 OR substr(local_path,-length(:suffix))=:suffix COLLATE NOCASE) LIMIT 1
-        """, {"name": name, "title": title, "suffix": suffix}).fetchone():
-            continue
-        if db._table_exists(con, "work_cards") and con.execute("""
-            SELECT 1 FROM work_cards WHERE state='active' AND sort_name=? AND entry_id!=? LIMIT 1
-        """, (name.casefold(), entry_id)).fetchone():
-            continue
-        return name
+        if not any(_taken(con, entry_id, title, ext) for ext in suffixes):
+            return title + suffix
     raise ValueError("Display name conflict")
 
 
