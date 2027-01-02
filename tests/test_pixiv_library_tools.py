@@ -203,6 +203,59 @@ class PixivLibraryToolTests(unittest.TestCase):
                 self.assertIn(b"<Count>1</Count>", comic_info)
                 self.assertIn(b"<Format>One-Shot</Format>", comic_info)
 
+    def test_rebuild_ignores_generated_filenames_but_keeps_a_renamed_comic_title(self) -> None:
+        registry = create_default_registry()
+        with TemporaryDirectory() as temp_dir:
+            data_dir, db_path, context = _context(temp_dir)
+            _seed_file(
+                db_path,
+                data_dir,
+                remote_id="comic-1",
+                pixiv_type="manga",
+                relative_path="pixiv/comic-pages/2026/01/comic-1_p0.jpg",
+                remote_url="https://i.pximg.net/comic-1_p0.jpg",
+            )
+
+            def package() -> Path:
+                result = asyncio.run(registry.run("pixiv.comics.package", {"overwrite": True}, context))
+                self.assertTrue(result.is_success)
+                self.assertEqual(result.data["summary"]["packaged"], 1)
+                return Path(result.data["packages"][0]["target_path"])
+
+            archive = package()
+            original = archive.read_bytes()
+            entry = library_content.resolve_entry(db_path, path=archive)
+            self.assertRegex(entry["display_name_override"], r"^comic-[a-f0-9]{6}\.cbz$")
+
+            def check_rebuild(label: str) -> None:
+                self.assertEqual(package(), archive)
+                self.assertEqual(archive.read_bytes(), original)
+                self.assertEqual(library_content.resolve_entry(db_path, path=archive)["display_name_override"], label)
+
+            check_rebuild(entry["display_name_override"])
+            with db.connect(db_path) as connection:
+                connection.execute(
+                    "UPDATE library_entries SET display_name_override='misty-mountains.cbz' WHERE id=?", (entry["id"],)
+                )
+            check_rebuild("misty-mountains.cbz")
+
+            # An automatic label must not pin a stale provider title during layout migration.
+            with db.connect(db_path) as connection:
+                connection.execute("UPDATE media_items SET metadata_json=json_set(metadata_json,'$.title','Revised')")
+            dry_run = ToolContext.from_env(env=context.env, cwd=context.cwd, dry_run=True)
+            planned = asyncio.run(registry.run("pixiv.comics.package", {"migrate_legacy": True}, dry_run))
+            self.assertTrue(planned.is_success)
+            self.assertEqual(Path(planned.data["packages"][0]["target_path"]).name, "Revised [pixiv-comic-1].cbz")
+
+            title = "My Edition.v2.cbz"
+            renamed = library_content.rename_entry(
+                db_path, entry_id=entry["id"], name=title + ".cbz", library_root=data_dir / "library"
+            )
+            rebuilt = package()
+            self.assertEqual(rebuilt, Path(renamed["new_path"]))
+            with ZipFile(rebuilt) as book:
+                self.assertIn(f"<Title>{title}</Title>", book.read("ComicInfo.xml").decode("utf-8"))
+
     def test_comics_package_does_not_fail_for_explicitly_removed_archive(self) -> None:
         registry = create_default_registry()
         with TemporaryDirectory() as temp_dir:

@@ -584,8 +584,10 @@ def _comic_package_plan(
             record
             for record in cbz_records
             if record.get("library_state") == "active"
-            and str(record.get("display_name_override") or "").strip()
             and record.get("local_path")
+            # Manual renames store the new archive stem. Automatic labels
+            # include the extension and must never become ComicInfo titles.
+            and record.get("display_name_override") == Path(record["local_path"]).stem.strip(" .")
         ),
         None,
     )
