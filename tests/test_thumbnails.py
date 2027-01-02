@@ -14,8 +14,8 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from mediagent.core import db
-from mediagent.server import asset_media, thumbnails
+from mediagent.core import db, thumbnails
+from mediagent.server import asset_media
 from tests.fs_helpers import link_directory
 from tests.test_asset_media_api import HAS_SERVER_TEST_DEPS, PNG_1X1, _seed_custom_asset
 

@@ -19,10 +19,9 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any
 
-from mediagent.core import assets, db, intake_jobs
+from mediagent.core import assets, db, intake_jobs, thumbnails
 from mediagent.core.filesystem import PathSafetyError, lexical_path, require_safe_path
 from mediagent.core.tag_values import canonicalize_tags, tag_key
-from mediagent.server import thumbnails
 
 if TYPE_CHECKING:
     from starlette.responses import Response
