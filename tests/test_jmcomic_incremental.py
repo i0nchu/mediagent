@@ -23,6 +23,7 @@ from mediagent.platforms.jmcomic.incremental import chapter_manifest, local_heal
 from mediagent.platforms.jmcomic.links import parse_jmcomic_link
 from mediagent.platforms.jmcomic.parser import JMComicAlbum, JMComicEpisode, JMComicPage, JMComicPhoto
 from mediagent.tools import comic_tools
+from tests.fs_helpers import link_file
 
 
 def album(album_id="1", chapter_ids=("10", "20")):
@@ -233,11 +234,13 @@ class JMComicIncrementalTests(unittest.TestCase):
             fixture = IncrementalFixture(root, [album(chapter_ids=("10",))])
             fixture.seed()
             item = comic_tools._load_comic_items(fixture.database, {("jmcomic", "photo:10")})[0]
-            outside = fixture.root / "outside.png"
+            outside = fixture.root / "private" / "outside.png"
+            outside.parent.mkdir()
             outside.write_bytes(b"outside library")
-            page = fixture.library / "fixture-page.png"
-            page.unlink()
-            page.symlink_to(outside)
+            page = fixture.library / "escape" / outside.name
+            link_file(page, outside)
+            record = next(row for row in item["files"] if row["file_key"] == "page:000001")
+            record["local_path"] = str(page)
             with self.assertRaises(ValueError):
                 local_health(item, fixture.library, deep=True)
 

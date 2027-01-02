@@ -242,7 +242,7 @@ def _backfill_rows(
                     now,
                 ),
             )
-        _refresh_asset(connection, asset_id=asset_id, now=now)
+        refresh_asset_in_transaction(connection, asset_id=asset_id, now=now)
 
     sources_after = int(connection.execute("SELECT COUNT(*) FROM asset_sources").fetchone()[0])
     representations_after = int(
@@ -353,7 +353,7 @@ def attach_media_file(db_path: Path, *, file_id: int) -> dict[str, Any]:
                 now,
             ),
         )
-        _refresh_asset(connection, asset_id=asset_id, now=now)
+        refresh_asset_in_transaction(connection, asset_id=asset_id, now=now)
         return get_asset(connection, asset_id)
 
 
@@ -427,7 +427,7 @@ def attach_media_item(
             """,
             (canonical_id, media_item_id, now, now),
         )
-        _refresh_asset(connection, asset_id=canonical_id, now=now)
+        refresh_asset_in_transaction(connection, asset_id=canonical_id, now=now)
         return get_asset(connection, canonical_id)
 
 
@@ -597,7 +597,7 @@ def attach_inactive_media_file(db_path: Path, *, file_id: int) -> dict[str, Any]
                     (now, row["media_item_id"]),
                 )
 
-        _refresh_asset(connection, asset_id=asset_id, now=now)
+        refresh_asset_in_transaction(connection, asset_id=asset_id, now=now)
         return get_asset(connection, asset_id)
 
 
@@ -766,30 +766,39 @@ def refresh_for_library_entry(db_path: Path, library_entry_id: str) -> dict[str,
     now = datetime.now(UTC).isoformat()
     with db.connect(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        row = connection.execute(
-            """
-            SELECT ar.asset_id, le.state
-            FROM asset_representations ar
-            JOIN library_entries le ON le.id = ar.library_entry_id
-            WHERE ar.library_entry_id = ?
-            """,
-            (library_entry_id,),
-        ).fetchone()
-        if row is None:
-            return None
-        asset_id = resolve_asset_id(connection, str(row["asset_id"]))
-        if asset_id is None:
-            return None
-        connection.execute(
-            """
-            UPDATE asset_representations
-            SET active = ?, last_seen_at = ?
-            WHERE library_entry_id = ?
-            """,
-            (1 if row["state"] == "active" else 0, now, library_entry_id),
-        )
-        _refresh_asset(connection, asset_id=asset_id, now=now)
-        return get_asset(connection, asset_id)
+        asset_id = refresh_entry_in_transaction(connection, library_entry_id, now=now)
+        return get_asset(connection, asset_id) if asset_id else None
+
+
+def refresh_entry_in_transaction(
+    connection: sqlite3.Connection, library_entry_id: str, *, now: str
+) -> str | None:
+    """Keep entry, representation and aggregate state in the caller's transaction."""
+
+    row = connection.execute(
+        """
+        SELECT ar.asset_id, le.state
+        FROM asset_representations ar
+        JOIN library_entries le ON le.id = ar.library_entry_id
+        WHERE ar.library_entry_id = ?
+        """,
+        (library_entry_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    asset_id = resolve_asset_id(connection, str(row["asset_id"]))
+    if asset_id is None:
+        raise ValueError("Library entry has no canonical Asset.")
+    connection.execute(
+        """
+        UPDATE asset_representations
+        SET active = ?, last_seen_at = ?
+        WHERE library_entry_id = ?
+        """,
+        (1 if row["state"] == "active" else 0, now, library_entry_id),
+    )
+    refresh_asset_in_transaction(connection, asset_id=asset_id, now=now)
+    return asset_id
 
 
 def representation_role(presentation_key: str) -> str:
@@ -883,7 +892,7 @@ def _merge_assets(
     )
 
 
-def _refresh_asset(connection: sqlite3.Connection, *, asset_id: str, now: str) -> None:
+def refresh_asset_in_transaction(connection: sqlite3.Connection, *, asset_id: str, now: str) -> None:
     representation_rows = connection.execute(
         """
         SELECT ar.library_entry_id, ar.representation_role, le.state,
@@ -893,7 +902,7 @@ def _refresh_asset(connection: sqlite3.Connection, *, asset_id: str, now: str) -
         JOIN content_blobs cb ON cb.id = le.content_blob_id
         WHERE ar.asset_id = ?
         ORDER BY
-            CASE WHEN le.state = 'active' THEN 0 ELSE 1 END,
+            CASE le.state WHEN 'active' THEN 0 WHEN 'removed' THEN 1 ELSE 2 END,
             CASE ar.representation_role
                 WHEN 'original' THEN 0
                 WHEN 'comic_archive' THEN 1

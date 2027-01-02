@@ -1,0 +1,156 @@
+/* A single moving selection surface, behind stationary content. */
+:root { --love:#ff5c79 }
+:root.light { --love:#d62851 }
+nav a,.segment button,.tabs button { position:relative; isolation:isolate }
+.active-mark {
+  pointer-events:none; position:absolute; inset:0; border-radius:inherit;
+  transform-origin:left center; z-index:-1; background:var(--current);
+}
+nav a[aria-current],.tabs button[aria-pressed=true],.segment button[aria-pressed=true] {
+  background:none; box-shadow:none;
+}
+nav a[aria-current],nav a[aria-current] svg { color:var(--accent) }
+.segment .active-mark { background:var(--panel); box-shadow:var(--lift) }
+.segment button { border-radius:8px }
+.tabs button { border-radius:24px }
+.tabs .active-mark { background:var(--field); box-shadow:inset 0 0 0 1px var(--line) }
+.tabs button[aria-pressed=true] svg { color:var(--accent) }
+#asset-type-seg button svg { width:19px; height:19px }
+#asset-type-seg [data-value=liked][aria-pressed=true] svg { color:var(--love) }
+#views [aria-pressed=true] svg,#layout [aria-pressed=true] svg { color:var(--accent) }
+#views .active-mark { background:var(--hover) }
+.light #views .active-mark { background:var(--panel) }
+.brand img { display:block }
+nav a svg,.utilities .icon svg { width:20px; height:20px }
+nav a[aria-current] svg,.segment [aria-pressed=true] svg { fill:color-mix(in srgb,currentColor 13%,transparent) }
+#dot.ok { box-shadow:0 0 0 4px var(--ok) }
+#selected b { color:var(--accent); font-size:1rem }
+#batch { border-radius:18px }
+#search { box-shadow:inset 0 0 0 1px var(--line) }
+#new-job { background:linear-gradient(115deg,#465cee,#5148d9); box-shadow:inset 0 1px 1px #ffffff42,0 2px 6px #24287126 }
+@media (min-width:901px) {
+  header { border-right:1px solid var(--line) }
+  nav { gap:6px }
+  nav a { min-height:44px }
+  .heading:has(#tools:not([hidden]))::before,.heading:has(#tools:not([hidden]))::after { display:none }
+  .toolbar { padding-bottom:2px }
+  #asset-type-seg { gap:4px; padding:0 }
+  .heading:has(#tools:not([hidden])) { padding-bottom:14px; margin-bottom:4px }
+  #search { width:clamp(260px,25vw,390px) }
+  #new-job { width:var(--tap); padding:0; border-radius:50% }
+  #new-job span { display:none }
+  #new-job svg { width:21px; height:21px }
+}
+@media (max-width:900px) {
+  nav a { border-radius:12px }
+  nav .active-mark { inset:1px 3px; background:var(--tint) }
+  #layout .active-mark { background:var(--panel) }
+}
+
+/* One featured image, then a continuous reading order. Small result sets stay balanced. */
+.feature-info { display:none }
+#assets.mosaic .tile { border-radius:16px }
+#assets.mosaic .thumb { aspect-ratio:1.4 }
+#assets.mosaic .tile:first-child:has(.thumb img) { grid-column:span 2 }
+#assets.mosaic .tile:first-child:has(.thumb img) .caption {
+  opacity:1; padding:52px 24px 20px; gap:6px;
+  background:linear-gradient(transparent,#090a119c 68%,#090a11bd);
+}
+#assets.mosaic .tile:first-child:has(.thumb img) .name {
+  font-size:clamp(1.25rem,1.7vw,1.875rem); font-weight:650; letter-spacing:-.025em;
+}
+@media (hover:hover) and (pointer:fine) {
+  #assets.mosaic .tile:first-child:has(.thumb img):is(:hover,:focus-within) .feature-info {
+    display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis;
+    color:#ffffffdc; font-size:.8125rem; font-weight:450; white-space:pre;
+  }
+}
+#assets.mosaic .tile:first-child:has(.thumb img) em { top:14px; left:14px; bottom:auto }
+#assets.mosaic .tile:first-child:has(.thumb img) .suffix { display:none }
+@media (min-width:371px) and (max-width:900px) {
+  .brand img { width:28px; height:28px }
+}
+#assets.mosaic.selecting .tile:first-child:has(.thumb img) em { opacity:0 }
+@media (min-width:721px) {
+  #assets.mosaic:has(.tile:nth-child(2):last-child) { --cols:2 }
+  #assets.mosaic:has(.tile:nth-child(3):last-child) { --cols:3 }
+  #assets.mosaic:has(.tile:nth-child(4):last-child) { --cols:4 }
+  #assets.mosaic:has(.tile:nth-child(5):last-child) { --cols:4 }
+  #assets.mosaic .tile:first-child:has(.thumb img):nth-last-child(n+5) { grid-row:span 2 }
+  #assets.mosaic .tile:first-child:has(.thumb img):nth-last-child(n+5) .open { position:absolute; inset:0; height:100% }
+  #assets.mosaic .tile:first-child:has(.thumb img):nth-last-child(n+5) .thumb { height:100%; aspect-ratio:auto }
+  #assets.mosaic .tile:first-child:has(.thumb img):nth-last-child(-n+4):not(:only-child) { grid-column:auto }
+  #assets.mosaic .tile:first-child:has(.thumb img):nth-last-child(-n+4) .caption { padding:40px 16px 14px }
+  @media (max-width:1180px) {
+    #assets.mosaic:has(.tile:nth-child(4):last-child) { --cols:2 }
+    #assets.mosaic:has(.tile:nth-child(5):last-child) { --cols:3 }
+  }
+}
+@media (max-width:720px) {
+  #assets.mosaic .tile { border-radius:12px }
+  #assets.mosaic .thumb { aspect-ratio:1.15 }
+  #assets.mosaic .tile:first-child:has(.thumb img) .thumb { aspect-ratio:1.54 }
+  #assets.mosaic:has(.tile:first-child .thumb img) .tile:last-child:nth-child(even) { grid-column:span 2 }
+  #assets.mosaic:has(.tile:first-child .thumb img) .tile:last-child:nth-child(even) .thumb { aspect-ratio:1.54 }
+  #assets.mosaic .tile:first-child:has(.thumb img) .caption { padding:44px 16px 16px; gap:4px }
+  #assets.mosaic .tile:first-child:has(.thumb img) .name { font-size:1.25rem }
+}
+#assets:not(.list) .like { filter:none }
+#assets:not(.list) .like::before {
+  content:""; position:absolute; width:32px; height:32px; background:#1011197d;
+  box-shadow:inset 0 0 0 1px #fff2; border-radius:50%; z-index:-1;
+}
+#assets:not(.list) .like[aria-pressed=true] { color:#ff6682 }
+#assets:not(.list) .like[aria-pressed=true]::before { background:#120d16b3 }
+#assets:not(.list) .like { isolation:isolate }
+#assets:not(.list) .like:hover { background:none }
+.list .like[aria-pressed=true],#love[aria-pressed=true] { color:var(--love) }
+#love { position:relative }
+@media (hover:hover) and (pointer:fine) {
+  #assets:not(.list) .like:hover::before { background:#11131bcc }
+  #assets:not(.list) .like[aria-pressed=false]:hover { color:#ffbeca }
+}
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.keyboard) #batch:not([hidden]) { animation:lift-batch 250ms var(--ease-out) }
+  body:not(.keyboard) .field-error { animation:reveal-error 160ms var(--ease-out) }
+  body:not(.keyboard) #assets.selecting .open[aria-pressed=true] .check { animation:pick 200ms var(--ease-out) }
+  body:not(.keyboard) :is(#love,.like).celebrate[aria-pressed=true]::after {
+    position:absolute; content:""; width:3px; height:3px; border-radius:50%;
+    box-shadow:0 -16px #ff5c79,14px -8px #ff9f88,14px 8px #ffaabb,0 16px #ff5c79,-14px 8px #ff9f88,-14px -8px #ff5c79;
+    pointer-events:none; animation:sparks 280ms ease-out forwards;
+  }
+  @keyframes sparks {
+    from { transform:scale(.65); opacity:0 }
+    34% { opacity:1 }
+    to { transform:scale(1.4); opacity:0 }
+  }
+  @keyframes pick {
+    from { transform:scale(.84); opacity:.45 }
+    60% { transform:scale(1.14) }
+    to { transform:scale(1); opacity:1 }
+  }
+  @keyframes lift-batch {
+    from { transform:translateY(18px) scale(.96); opacity:.3 }
+    to { transform:none; opacity:1 }
+  }
+  @keyframes reveal-error { from { opacity:0; transform:translateY(-4px) } }
+  @media (hover:hover) and (pointer:fine) {
+    body:not(.keyboard) #assets:not(.list) .thumb img { transition:transform 250ms var(--ease-out) }
+    body:not(.keyboard) #assets:not(.list,.mosaic) .tile:not(:hover,:focus-within) .thumb:has(img)+.caption,
+    body:not(.keyboard) #assets.mosaic .tile:not(:first-child,:hover,:focus-within) .thumb:has(img)+.caption {
+      transform:translateY(6px);
+    }
+    body:not(.keyboard) #new-job:not([aria-busy]):hover::before {
+      content:""; position:absolute; inset:0; pointer-events:none;
+      background:linear-gradient(110deg,transparent 30%,#ffffff32,transparent 70%);
+      animation:glance 280ms ease-out both;
+    }
+    body:not(.keyboard) #new-job svg { transition:transform 200ms var(--ease-out) }
+    body:not(.keyboard) #new-job:hover svg { transform:rotate(90deg) }
+  }
+  @keyframes glance { from { transform:translateX(-100%) } to { transform:translateX(100%) } }
+}
+@media (forced-colors:active) {
+  .active-mark { outline:2px solid Highlight; outline-offset:-3px }
+  #assets:not(.list) .like[aria-pressed=true] svg { color:Highlight }
+}

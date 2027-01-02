@@ -1,7 +1,6 @@
 import asyncio
 import json
 import os
-import sqlite3
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -247,6 +246,30 @@ class InstagramToolTests(unittest.TestCase):
         self.assertIsNone(result.data["summary"]["next_cursor"])
         self.assertIsNone(cursor)
 
+    def test_repeated_saved_cursor_is_not_success_or_a_new_checkpoint(self) -> None:
+        registry = create_default_registry()
+        for tool in ("instagram.saved.collect", "instagram.saved.sync"):
+            with self.subTest(tool=tool), TemporaryDirectory() as temp_dir:
+                fake = FakeInstagramClient()
+                fake.saved_pages = {
+                    "first": {"items": [_saved_post("A", resources=1)], "next_cursor": "second"},
+                    "second": {"items": [], "next_cursor": "first"},
+                }
+                context = _ready_saved_context(temp_dir, fake)
+                db.initialize_database(context.db_path)
+                scope = {"platform": "instagram", "cursor_name": "saved"}
+                db.set_sync_cursor(context.db_path, **scope, cursor_value="saved")
+                before = db.get_sync_cursor(context.db_path, **scope)
+                result = asyncio.run(registry.run(tool, {
+                    "cursor": "first", "max_pages": 2, "store_cursor": True,
+                }, context))
+                self.assertFalse(result.is_success)
+                self.assertEqual(result.error.code, "instagram_repeated_cursor")
+                self.assertFalse(result.data["summary"]["cursor_stored"])
+                self.assertEqual(db.get_sync_cursor(context.db_path, **scope), before)
+                self.assertEqual(len(fake.calls), 2)
+                self.assertNotIn("_runtime_items", result.data)
+
     def test_saved_collect_stores_cursor_after_complete_bounded_page(self) -> None:
         registry = create_default_registry()
         fake = FakeInstagramClient()
@@ -367,7 +390,7 @@ class InstagramToolTests(unittest.TestCase):
             assert db_path
             failed = asyncio.run(registry.run("instagram.saved.sync", {}, context))
             fake.gets[url] = HttpResponse(200, {"Content-Type": "image/jpeg"}, b"media", url)
-            retried = asyncio.run(registry.run("instagram.saved.sync", {"retry_failed": True}, context))
+            retried = asyncio.run(registry.run("instagram.saved.sync", {"retry_failed": True, "stop_on_known": True}, context))
             record = db.list_media_files(db_path, platform="instagram", remote_id="RetryMe")[0]
             Path(record["local_path"]).unlink()
             repaired = asyncio.run(registry.run("instagram.saved.sync", {"repair_missing_files": True}, context))
@@ -471,7 +494,8 @@ class InstagramToolTests(unittest.TestCase):
 
         self.assertTrue(result.is_success)
         self.assertTrue(result.data["credentials_written"])
-        self.assertEqual(mode, 0o600)
+        if os.name == "posix":
+            self.assertEqual(mode, 0o600)
         self.assertEqual(fake.calls[0][0], "instagram_login")
         self.assertNotIn("super-secret-password", str(result.to_dict()))
         self.assertNotIn("secret-session", str(result.to_dict()))
@@ -1088,8 +1112,7 @@ class InstagramToolTests(unittest.TestCase):
                 )
             )
             db_text = db_path.read_text(encoding="latin-1")
-            with sqlite3.connect(db_path) as connection:
-                connection.row_factory = sqlite3.Row
+            with db.connect(db_path) as connection:
                 item_row = connection.execute("SELECT metadata_json FROM media_items").fetchone()
                 file_rows = connection.execute(
                     "SELECT remote_url, local_path, status FROM media_files ORDER BY remote_url"
@@ -1108,7 +1131,7 @@ class InstagramToolTests(unittest.TestCase):
         self.assertNotIn("download_context", item_row["metadata_json"])
         for path, exists in file_existence:
             self.assertTrue(exists)
-            self.assertIn("/library/instagram/", str(path))
+            self.assertIn("/library/instagram/", path.as_posix())
 
     def test_link_media_sync_rejects_outside_instagram_session_file_before_client_callback(self) -> None:
         registry = create_default_registry()

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -113,7 +114,8 @@ class RedditToolTests(unittest.TestCase):
         self.assertEqual(written["access_token"], "secret-access")
         self.assertEqual(written["refresh_token"], "secret-refresh")
         self.assertEqual(written["scope"], "identity history")
-        self.assertEqual(mode, 0o600)
+        if os.name == "posix":
+            self.assertEqual(mode, 0o600)
         self.assertEqual(result.rate_limit["remaining"], 88.5)
         self.assertNotIn("secret-access", str(result.to_dict()))
         self.assertNotIn("secret-refresh", str(result.to_dict()))

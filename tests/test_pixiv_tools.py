@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -43,6 +44,9 @@ class FakePixivHttpClient:
 
 
 class PixivToolTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.enterContext(patch("mediagent.core.links.resolve_host_ips", return_value=[PUBLIC_TEST_IP]))
+
     def test_pixiv_auth_login_start_generates_manual_url(self) -> None:
         registry = create_default_registry()
         context = ToolContext.from_env(env={}, dry_run=True)
@@ -95,7 +99,8 @@ class PixivToolTests(unittest.TestCase):
         self.assertEqual(written["access_token"], "secret-access")
         self.assertEqual(written["refresh_token"], "secret-refresh")
         self.assertEqual(written["user_id"], "99")
-        self.assertEqual(mode, 0o600)
+        if os.name == "posix":
+            self.assertEqual(mode, 0o600)
         self.assertNotIn("one-time-code", str(result.to_dict()))
         self.assertNotIn("secret-access", str(result.to_dict()))
         self.assertNotIn("secret-refresh", str(result.to_dict()))
@@ -425,7 +430,8 @@ class PixivToolTests(unittest.TestCase):
         self.assertEqual(written["access_token"], "secret-access")
         self.assertEqual(written["refresh_token"], "secret-refresh")
         self.assertEqual(written["user_id"], "99")
-        self.assertEqual(mode, 0o600)
+        if os.name == "posix":
+            self.assertEqual(mode, 0o600)
         self.assertNotIn("secret-access", str(result.to_dict()))
 
     def test_pixiv_auth_refresh_rejects_credential_file_outside_write_roots(self) -> None:
@@ -679,6 +685,72 @@ class PixivToolTests(unittest.TestCase):
         self.assertEqual(candidate["media_type"], "video")
         self.assertEqual(candidate["mime_type"], "application/zip")
         self.assertEqual(candidate["extension"], ".zip")
+
+    def test_incomplete_bookmark_pages_and_cycles_preserve_previous_cursor(self) -> None:
+        registry = create_default_registry()
+        def page(cursor):
+            return {"illusts": [], "next_url": f"https://example.test/?max_bookmark_id={cursor}"}
+
+        for pages, expected in (
+            ([page("start")], "pixiv_repeated_cursor"),
+            ([page("a"), page("b"), page("a")], "pixiv_repeated_cursor"),
+            ([{}], "pixiv_bookmarks_incomplete"),
+            ([{"illusts": [None]}], "pixiv_bookmarks_incomplete"),
+            ([{"illusts": [], "next_url": "https://example.test/?bad=yes"}], "pixiv_bookmarks_incomplete"),
+            ([{"illusts": [{**_pixiv_illust("1002"), "page_count": 3}]}], "pixiv_bookmarks_incomplete"),
+        ):
+            with self.subTest(pages=pages), TemporaryDirectory() as temp_dir:
+                fake = FakePixivHttpClient()
+                for payload in pages:
+                    fake.queue(HttpResponse(200, {}, json.dumps(payload).encode()))
+                context = _pixiv_access_context(temp_dir, fake)
+                db.initialize_database(context.db_path)
+                scope = {"platform": "pixiv", "cursor_name": "bookmarks:public"}
+                db.set_sync_cursor(context.db_path, **scope, cursor_value="saved")
+                before = db.get_sync_cursor(context.db_path, **scope)
+                result = asyncio.run(registry.run("pixiv.bookmarks.sync", {
+                    "max_bookmark_id": "start", "full_sync": True,
+                }, context))
+                self.assertFalse(result.is_success)
+                self.assertEqual(result.error.code, expected)
+                self.assertFalse(result.data["summary"]["cursor_stored"])
+                self.assertEqual(db.get_sync_cursor(context.db_path, **scope), before)
+                self.assertEqual(len(fake.requests), len(pages))
+
+    def test_ugoira_failure_never_replaces_animation_with_poster(self) -> None:
+        registry = create_default_registry()
+        illust = _pixiv_illust("1003")
+        for tool, options, payload in (
+            ("pixiv.bookmarks.sync", {}, {"illusts": [illust]}),
+            ("pixiv.link.resolve", {"illust_id": "1003"}, {"illust": illust}),
+        ):
+            for status, code in ((429, "pixiv_rate_limited"), (403, "pixiv_auth_failed"), (200, "pixiv_artwork_resolve_failed")):
+                with self.subTest(tool=tool, status=status), TemporaryDirectory() as temp_dir:
+                    fake = FakePixivHttpClient()
+                    fake.queue(HttpResponse(200, {}, json.dumps(payload).encode()))
+                    fake.queue(HttpResponse(status, {}, b"{}"))
+                    context = _pixiv_access_context(temp_dir, fake)
+                    result = asyncio.run(registry.run(tool, options, context))
+                    self.assertFalse(result.is_success)
+                    self.assertEqual(result.error.code, code)
+                    self.assertEqual(len(fake.requests), 2)
+                    self.assertFalse(context.db_path.exists())
+
+    def test_explicit_ugoira_add_uses_declared_zip_archive(self) -> None:
+        metadata = (FIXTURES / "pixiv" / "ugoira_metadata_response.json").read_bytes()
+        fake = FakePixivHttpClient()
+        fake.queue(HttpResponse(200, {}, json.dumps({"illust": _pixiv_illust("1003")}).encode()))
+        fake.queue(HttpResponse(200, {}, metadata))
+        fake.queue(HttpResponse(200, {"Content-Type": "application/zip"}, b"archive"))
+        with TemporaryDirectory() as temp_dir:
+            context = _pixiv_access_context(temp_dir, fake)
+            result = asyncio.run(create_default_registry().run("media.add", {
+                "input": "https://www.pixiv.net/artworks/1003",
+            }, context))
+            self.assertTrue(result.is_success, result.to_dict())
+            self.assertEqual(len(result.data["asset_ids"]), 1)
+            self.assertTrue(fake.requests[-1][1].endswith(".zip"))
+            self.assertEqual(Path(result.artifacts[0]["path"]).read_bytes(), b"archive")
 
     def test_pixiv_bookmarks_collect_uses_fixture_and_stores_cursor(self) -> None:
         registry = create_default_registry()

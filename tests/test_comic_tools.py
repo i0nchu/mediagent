@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from PIL import Image
 
-from mediagent.core import db
+from mediagent.core import db, library_content
 from mediagent.core.http import HttpResponse
 from mediagent.core.tooling import ToolContext, ToolResult
 from mediagent.tools import comic_tools
@@ -941,12 +941,18 @@ class ComicToolTests(unittest.TestCase):
             removed = asyncio.run(
                 registry.run("library.entry.remove", {"path": cbz_record["local_path"]}, context)
             )
+            self.assertFalse(removed.is_success)
+            self.assertIn("scope_conflict", removed.error.message)
+            # V2 refuses individual comic entries. Reproduce a V1 archive-only removal.
+            history = library_content.remove_entry(
+                database, entry_id=cbz_record["library_entry_id"], library_root=root / "library"
+            )
             rerun = asyncio.run(comic_tools._sync_items(context, {}, [_comic_item()]))
-            original_exists = Path(removed.data["original_path"]).exists()
-            trash_exists = Path(removed.data["trash_path"]).is_file()
+            original_exists = Path(history["original_path"]).exists()
+            trash_exists = Path(history["trash_path"]).is_file()
 
         self.assertTrue(first.is_success)
-        self.assertTrue(removed.is_success, removed.to_dict())
+        self.assertTrue(history["changed"])
         self.assertTrue(rerun.is_success, rerun.to_dict())
         self.assertEqual(rerun.data["packages"][0]["status"], "skipped")
         self.assertEqual(rerun.data["packages"][0]["reason"], "comic archive was explicitly removed")

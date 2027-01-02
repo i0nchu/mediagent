@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from mediagent import __version__
 from mediagent.core import db
 from mediagent.core.auth import CredentialRef, resolve_credential, resolve_credential_path
 from mediagent.core.filesystem import PathSafetyError, ensure_inside
@@ -513,6 +514,7 @@ def _invalid_user_agent_result(user_agent: str) -> ToolResult | None:
     generic_values = {
         "mediagent",
         "mediagent/0.1.0",
+        f"mediagent/{__version__}",
         "python-requests",
         "curl",
         "mozilla/5.0",

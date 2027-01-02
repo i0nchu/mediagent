@@ -46,6 +46,9 @@ def update_tags(
 
     additions, removals = _validated_tag_changes(add=add, remove=remove)
     now = datetime.now(UTC).isoformat()
+    from mediagent.core import works
+
+    works.sync_pending(db_path)
     with db.connect(db_path) as connection:
         connection.execute("BEGIN IMMEDIATE")
         return update_tags_in_connection(
@@ -77,6 +80,9 @@ def update_tags_in_connection(
     canonical_id = assets.resolve_asset_id(connection, asset_id)
     if canonical_id is None:
         raise ValueError(f"Unknown Asset: {asset_id}")
+    from mediagent.core import works
+
+    works.guard_legacy(connection, asset_id=canonical_id)
     row = connection.execute(
         "SELECT metadata_json FROM assets WHERE id = ?", (canonical_id,)
     ).fetchone()

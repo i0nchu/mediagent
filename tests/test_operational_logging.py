@@ -5,7 +5,7 @@ import os
 import re
 import subprocess
 import sys
-import time
+import threading
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,6 +20,20 @@ LOG_LINE = re.compile(
     r"(?:DEBUG|INFO |WARN |ERROR|CRITICAL) "
     r"[a-z0-9_.-]+ .+$"
 )
+
+
+class HeartbeatStream(io.StringIO):
+    """Signal two real worker emissions without depending on scheduler granularity."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ready = threading.Event()
+
+    def write(self, text: str) -> int:
+        written = super().write(text)
+        if self.getvalue().count("Still working;") >= 2:
+            self.ready.set()
+        return written
 
 
 class OperationalLoggingTests(unittest.TestCase):
@@ -209,11 +223,11 @@ class OperationalLoggingTests(unittest.TestCase):
         self.assertIn("Bearer <redacted>", rendered)
 
     def test_long_silent_operation_emits_heartbeat_without_item_events(self) -> None:
-        output = io.StringIO()
+        output = HeartbeatStream()
         operation_log = OperationLogger.create("download", env={}, stream=output)
 
         async def slow_operation() -> str:
-            await asyncio.sleep(0.035)
+            self.assertTrue(await asyncio.to_thread(output.ready.wait, 2))
             return "complete"
 
         result = asyncio.run(
@@ -231,11 +245,11 @@ class OperationalLoggingTests(unittest.TestCase):
         self.assertTrue(all("elapsed." in line for line in lines))
 
     def test_blocking_operation_still_emits_heartbeat(self) -> None:
-        output = io.StringIO()
+        output = HeartbeatStream()
         operation_log = OperationLogger.create("migration", env={}, stream=output)
 
         async def blocking_operation() -> str:
-            time.sleep(0.035)
+            self.assertTrue(output.ready.wait(2))
             return "complete"
 
         result = asyncio.run(
@@ -251,18 +265,29 @@ class OperationalLoggingTests(unittest.TestCase):
 
     def test_recent_provider_progress_suppresses_redundant_heartbeat(self) -> None:
         output = io.StringIO()
-        operation_log = OperationLogger.create("sync", env={}, stream=output)
+        elapsed = 0.0
+        checked = threading.Event()
+        operation_log = OperationLogger.create("sync", env={}, stream=output, clock=lambda: elapsed)
+
+        def heartbeat_clock() -> float:
+            if elapsed >= 0.01:
+                checked.set()
+            return elapsed
 
         async def operation_with_progress() -> None:
+            nonlocal elapsed
             for completed in range(1, 4):
-                await asyncio.sleep(0.006)
+                elapsed += 0.006
                 operation_log.info(f"Progress: {completed} completed.")
+            # Wait for the real worker to observe a full interval on the test clock.
+            self.assertTrue(await asyncio.to_thread(checked.wait, 2))
 
         asyncio.run(
             await_with_heartbeat(
                 operation_with_progress(),
                 operation_log,
                 interval_seconds=0.01,
+                clock=heartbeat_clock,
             )
         )
 
@@ -272,10 +297,14 @@ class OperationalLoggingTests(unittest.TestCase):
 
     def test_disabled_info_logging_does_not_busy_loop_heartbeat(self) -> None:
         output = io.StringIO()
+        elapsed = 0.0
+        attempted = threading.Event()
+        repeated = threading.Event()
         operation_log = OperationLogger.create(
             "download",
             env={"MEDIAGENT_LOG_LEVEL": "ERROR"},
             stream=output,
+            clock=lambda: elapsed,
         )
         heartbeat_attempts = 0
         original_info = operation_log.info
@@ -284,21 +313,26 @@ class OperationalLoggingTests(unittest.TestCase):
             nonlocal heartbeat_attempts
             heartbeat_attempts += 1
             original_info(message)
+            (attempted if heartbeat_attempts == 1 else repeated).set()
 
         operation_log.info = counted_info  # type: ignore[method-assign]
 
         async def slow_operation() -> None:
-            await asyncio.sleep(0.035)
+            nonlocal elapsed
+            elapsed = 0.01
+            self.assertTrue(await asyncio.to_thread(attempted.wait, 2))
+            self.assertFalse(await asyncio.to_thread(repeated.wait, 0.035))
 
         asyncio.run(
             await_with_heartbeat(
                 slow_operation(),
                 operation_log,
                 interval_seconds=0.01,
+                clock=lambda: elapsed,
             )
         )
 
-        self.assertLessEqual(heartbeat_attempts, 4)
+        self.assertEqual(heartbeat_attempts, 1)
         self.assertEqual(output.getvalue(), "")
 
 

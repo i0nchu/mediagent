@@ -1,7 +1,6 @@
 import asyncio
 import hashlib
 import json
-import sqlite3
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,7 +17,7 @@ class FakeHttpClient:
         self.calls = 0
         self.headers: dict[str, str] | None = None
 
-    def get(self, url: str, *, headers=None, timeout: float = 30.0) -> HttpResponse:
+    def get_limited(self, url: str, *, headers=None, timeout: float = 30.0, max_bytes: int) -> HttpResponse:
         self.calls += 1
         self.headers = headers
         return self.response
@@ -74,7 +73,7 @@ class BottomToolTests(unittest.TestCase):
             )
 
             self.assertTrue(result.is_success)
-            with sqlite3.connect(db_path) as connection:
+            with db.connect(db_path) as connection:
                 row = connection.execute(
                     "SELECT summary_json FROM runs WHERE id = ?",
                     (result.data["run_id"],),
@@ -240,7 +239,7 @@ class BottomToolTests(unittest.TestCase):
         registry = create_default_registry()
         with TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "mediagent.sqlite3"
-            with sqlite3.connect(db_path) as connection:
+            with db.connect(db_path) as connection:
                 connection.execute("CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
                 connection.execute("INSERT INTO schema_meta (key, value) VALUES ('schema_version', '3')")
                 connection.execute(
@@ -286,7 +285,7 @@ class BottomToolTests(unittest.TestCase):
                     context,
                 )
             )
-            with sqlite3.connect(db_path) as connection:
+            with db.connect(db_path) as connection:
                 columns = {row[1] for row in connection.execute("PRAGMA table_info(media_items)").fetchall()}
                 schema_version = connection.execute(
                     "SELECT value FROM schema_meta WHERE key = 'schema_version'"
@@ -342,7 +341,7 @@ class BottomToolTests(unittest.TestCase):
                 )
             )
 
-            with sqlite3.connect(db_path) as connection:
+            with db.connect(db_path) as connection:
                 count = connection.execute("SELECT COUNT(*) FROM media_files").fetchone()[0]
 
         self.assertTrue(first.is_success)
@@ -442,6 +441,55 @@ class BottomToolTests(unittest.TestCase):
         self.assertFalse(result.is_success)
         self.assertEqual(result.error.code, "custom_library_root_requires_selector")
 
+    def test_download_http_checks_paths_urls_redirects_and_size_before_writing(self) -> None:
+        registry = create_default_registry()
+        for url, filename, response, expected, calls in (
+            ("file:///local", "file", HttpResponse(200, {}, b"x"), "unsafe_url", 0),
+            ("https://1.1.1.1/file", "../other", HttpResponse(200, {}, b"x"), "unsafe_path", 0),
+            ("https://1.1.1.1/file", "file", HttpResponse(302, {"Location": "https://127.0.0.1/"}, b""), "unsafe_url", 1),
+            ("https://1.1.1.1/file", "file", HttpResponse(302, {"Location": "http://1.1.1.1/"}, b""), "unsafe_url", 1),
+            ("https://1.1.1.1/file", "file", HttpResponse(200, {}, b"x" * 1048577), "too_large", 1),
+        ):
+            with self.subTest(url=url, expected=expected), TemporaryDirectory() as temp_dir:
+                fake = FakeHttpClient(response)
+                root = Path(temp_dir)
+                context = ToolContext.from_env(
+                    env={"MEDIAGENT_DATA_DIR": temp_dir, "MEDIAGENT_MAX_MEDIA_BYTES": "1048576"},
+                    cwd=root, http_client=fake,
+                )
+                result = asyncio.run(registry.run("download.http", {
+                    "url": url, "target_dir": str(root / "dest"), "filename": filename,
+                }, context))
+                self.assertEqual(result.error.code, expected)
+                self.assertEqual(fake.calls, calls)
+                self.assertFalse(list(root.iterdir()))
+
+    def test_download_http_rejects_incomplete_responses_before_overwrite(self) -> None:
+        registry = create_default_registry()
+        with TemporaryDirectory() as temp_dir:
+            target = Path(temp_dir) / "file.jpg"
+            target.write_bytes(b"known-good")
+            for response in (
+                HttpResponse(200, {}, b""),
+                HttpResponse(200, {"Content-length": "bad"}, b"test"),
+                HttpResponse(200, {"Content-length": "8"}, b"test"),
+                HttpResponse(206, {"Content-Range": "bytes 2-5/6"}, b"test"),
+            ):
+                with self.subTest(response=response):
+                    fake = FakeHttpClient(response)
+                    context = ToolContext.from_env(
+                        env={"MEDIAGENT_DATA_DIR": temp_dir}, cwd=target.parent, http_client=fake,
+                    )
+                    result = asyncio.run(registry.run("download.http", {
+                        "url": "https://1.1.1.1/media.jpg", "target_path": str(target),
+                        "overwrite": True, "attempts": 2,
+                    }, context))
+                    self.assertFalse(result.is_success)
+                    self.assertEqual(result.error.code, "download_failed")
+                    self.assertEqual(fake.calls, 2)
+                    self.assertEqual(target.read_bytes(), b"known-good")
+                    self.assertFalse(target.with_suffix(".jpg.partial").exists())
+
     def test_download_http_uses_fake_client(self) -> None:
         registry = create_default_registry()
         with TemporaryDirectory() as temp_dir:
@@ -462,7 +510,7 @@ class BottomToolTests(unittest.TestCase):
                 registry.run(
                     "download.http",
                     {
-                        "url": "https://example.invalid/file.jpg",
+                        "url": "https://1.1.1.1/file.jpg",
                         "target_dir": str(data_dir),
                         "filename": "file.jpg",
                         "expected_mime_prefix": "image/",
@@ -673,7 +721,7 @@ class BottomToolTests(unittest.TestCase):
                 registry.run(
                     "download.http",
                     {
-                        "url": "https://i.pximg.net/img-original/example.png",
+                        "url": "https://1.1.1.1/img-original/example.png",
                         "target_dir": str(data_dir),
                         "filename": "example.png",
                         "expected_mime_prefix": "image/",
@@ -709,7 +757,7 @@ class BottomToolTests(unittest.TestCase):
                 registry.run(
                     "download.http",
                     {
-                        "url": "https://example.invalid/file.jpg",
+                        "url": "https://1.1.1.1/file.jpg",
                         "target_dir": str(data_dir),
                         "filename": "file.jpg",
                     },

@@ -1034,7 +1034,7 @@ class TelegramToolTests(unittest.TestCase):
         self.assertEqual(second.data["summary"]["queued"], 0)
         self.assertEqual(len(written_media), 3)
         self.assertTrue(str(written_media[0]).endswith(".jpg"))
-        self.assertIn("/library/telegram/photo/2026/07/", str(written_media[0]))
+        self.assertIn("/library/telegram/photo/2026/07/", written_media[0].as_posix())
 
     def test_messages_sync_reports_aggregate_item_progress(self) -> None:
         registry = create_default_registry()

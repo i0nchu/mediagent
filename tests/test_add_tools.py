@@ -80,6 +80,22 @@ class AddToolTests(unittest.TestCase):
         )
         self.assertEqual(result.data["add"]["input_kind"], "comic_url")
 
+    def test_legacy_http_is_limited_to_recognized_comic_links_without_credentials(self) -> None:
+        for url in ("http://nhentai.net/g/123/", "http://18comic.vip/album/123/"):
+            with self.subTest(url=url), patch.object(
+                add_tools.comic_tools, "comic_link_sync", return_value=ToolResult.success({})
+            ) as sync:
+                result = self._run({"input": url})
+                self.assertTrue(result.is_success)
+                sync.assert_awaited_once()
+                self.assertEqual(sync.await_args.args[1]["url"], url)
+
+        for url in ("http://nhentai.net/no-gallery", "http://user:pass@18comic.vip/album/123/"):
+            with self.subTest(url=url), patch.object(add_tools.comic_tools, "comic_link_sync") as sync:
+                result = self._run({"input": url})
+                self.assertEqual(result.error.code, "unsafe_url")
+                sync.assert_not_called()
+
     def test_local_input_delegates_copy_only_and_preserves_failure(self) -> None:
         delegated = ToolResult.failure(
             "local_input_not_found",

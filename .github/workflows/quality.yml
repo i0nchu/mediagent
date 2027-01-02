@@ -2,9 +2,9 @@ name: PR quality
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, master]
   push:
-    branches: [main]
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -26,9 +26,12 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
         with:
-          version: "0.12.20"
+          version: "0.13.12"
           python-version: "3.12"
           enable-cache: true
+      - name: Check browser scripts
+        run: |
+          for file in src/mediagent/server/ui/*.js; do node --check "$file"; done
       - name: Check lockfile
         run: uv lock --check
       - name: Install locked development dependencies
@@ -60,14 +63,18 @@ jobs:
           - python: "3.12"
             dependencies: server
           - python: "3.13"
+            dependencies: base
+          - python: "3.13"
             dependencies: video
+          - python: "3.13"
+            dependencies: server
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
         with:
-          version: "0.12.20"
+          version: "0.13.12"
           python-version: ${{ matrix.python }}
           enable-cache: true
           cache-suffix: ${{ matrix.dependencies }}

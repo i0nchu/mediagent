@@ -11,7 +11,7 @@ AGENT_SHA256 = "8c1b987451568863c893d6735b6594d6a7e227a279475cef747427b4b53bf154
 
 class ProjectDocumentationTests(unittest.TestCase):
     def test_agent_contract_is_unchanged_and_concise(self) -> None:
-        content = (PROJECT_ROOT / "AGENT.md").read_bytes()
+        content = (PROJECT_ROOT / "AGENT.md").read_bytes().replace(b"\r\n", b"\n")
 
         self.assertEqual(hashlib.sha256(content).hexdigest(), AGENT_SHA256)
         self.assertLessEqual(len(content.decode("utf-8").splitlines()), 150)

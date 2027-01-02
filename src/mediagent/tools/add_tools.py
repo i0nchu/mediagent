@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlsplit
 
+from mediagent.core.links import URLSafetyError, validate_url_shape
 from mediagent.core.tooling import (
     ErrorCategory,
     Permission,
@@ -52,6 +53,13 @@ def definitions() -> list[ToolDefinition]:
     ]
 
 
+def validate_add_url(url: str) -> str | None:
+    """Check managed intake URLs before either queuing or executing them."""
+    provider = comic_tools.comic_link_provider(url)
+    validate_url_shape(url, allow_http=provider is not None)
+    return provider
+
+
 async def media_add(context: ToolContext, input_data: dict[str, Any]) -> ToolResult:
     raw_input = str(input_data.get("input") or "").strip()
     if not raw_input:
@@ -62,7 +70,10 @@ async def media_add(context: ToolContext, input_data: dict[str, Any]) -> ToolRes
         )
 
     if _is_http_url(raw_input):
-        provider = comic_tools.comic_link_provider(raw_input)
+        try:
+            provider = validate_add_url(raw_input)
+        except URLSafetyError as exc:
+            return ToolResult.failure("unsafe_url", str(exc), details={"reason": exc.reason}, category=ErrorCategory.VALIDATION)
         delegated_tool = "comic.link.sync" if provider else "link.media.sync"
         delegated_input = _url_input(raw_input, input_data, comic=provider is not None)
         if provider:
@@ -70,6 +81,7 @@ async def media_add(context: ToolContext, input_data: dict[str, Any]) -> ToolRes
             input_kind = "comic_url"
         else:
             result = await link_tools.media_sync(context, delegated_input)
+            result = _explicit_link_result(result)
             input_kind = "url"
     else:
         delegated_tool = "media.local.import"
@@ -85,6 +97,44 @@ async def media_add(context: ToolContext, input_data: dict[str, Any]) -> ToolRes
         },
     }
     return await tagging_tools.finalize_add_result(context, input_data, result)
+
+
+def _explicit_link_result(result: ToolResult) -> ToolResult:
+    """Batch sync can skip a URL, but add needs a usable result for its one input."""
+    if not result.is_success or result.data.get("asset_ids"):
+        return result
+    summary = result.data.get("summary") or {}
+    if not summary.get("skipped_links") or summary.get("resolved"):
+        return result
+    if summary.get("delivery_managed"):
+        return ToolResult.failure(
+            "link_delivery_pending",
+            "This URL is managed by Telegram delivery. Check the link backlog for its status.",
+            category=ErrorCategory.VALIDATION, details={"retryable": False},
+            data=result.data, warnings=result.warnings,
+        )
+    resolution = next((link["resolution"] for link in result.data.get("links", []) if link.get("resolution")), {})
+    reason = resolution.get("skip_reason") or "unresolved_link"
+    details = resolution.get("details") or {}
+    category = {
+        "requires_auth": ErrorCategory.AUTH,
+        "rate_limited": ErrorCategory.RATE_LIMIT,
+        "resolver_error": ErrorCategory.NETWORK,
+        "unsafe_credential_path": ErrorCategory.FILESYSTEM,
+    }.get(reason, ErrorCategory.VALIDATION)
+    if details.get("status_code") == 429:
+        category = ErrorCategory.RATE_LIMIT
+    return ToolResult.failure(
+        details.get("error_code") or reason,
+        f"Could not add the requested URL ({reason}).",
+        category=category,
+        details={
+            "reason": reason,
+            "retryable": details.get("retryable", category in {ErrorCategory.NETWORK, ErrorCategory.RATE_LIMIT}),
+        },
+        data={**result.data, "summary": {**summary, "failed": 1}},
+        warnings=result.warnings,
+    )
 
 
 def _url_input(raw_input: str, input_data: dict[str, Any], *, comic: bool) -> dict[str, Any]:

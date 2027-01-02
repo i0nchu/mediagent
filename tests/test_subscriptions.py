@@ -1,8 +1,10 @@
 import asyncio
 import unittest
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
 
 from mediagent.core import db
 from mediagent.core.providers import default_provider_registry
@@ -17,13 +19,178 @@ from mediagent.core.subscriptions import (
     list_subscription_runs,
     list_subscriptions,
     normalize_target,
+    recover_interrupted_runs,
     update_subscription,
 )
-from mediagent.core.tooling import ToolContext
+from mediagent.core.tooling import ToolContext, ToolResult
+from mediagent.platforms.instagram import auth, client
 from mediagent.tools.defaults import create_default_registry
 
 
 class SubscriptionEngineTests(unittest.TestCase):
+    def test_reject_wrong_host_wrong_target_and_nested_credentials(self) -> None:
+        for provider, kind, target in (
+            ("instagram", "account", "https://example.invalid/user/"),
+            ("instagram", "account", "https://a@instagram.com/user/"),
+            ("instagram", "account", "https://instagram.com/p/post/"),
+            ("jmcomic", "work", "https://example.invalid/album/42/"),
+            ("jmcomic", "work", "https://18comic.vip/photo/42/"),
+            ("instagram", "work", "anything"),
+            ("jmcomic", "favorites", ""),
+        ):
+            with self.subTest(provider=provider, kind=kind, target=target), self.assertRaises(SubscriptionError):
+                normalize_target(provider, kind, target)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.db"
+            with self.assertRaises(SubscriptionError):
+                create_subscription(
+                    path, provider="instagram", target_kind="favorites", target="",
+                    options={"nested": [{"api_key": "private"}]},
+                )
+            self.assertFalse(path.exists())
+
+    def test_reentrant_recovered_and_deleted_runs_cannot_commit_stale_cursors(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.db"
+            sub = create_subscription(path, provider="instagram", target_kind="account", target="@test")
+            sub_id = sub["id"]
+
+            async def fresh(_sub):
+                return SubscriptionExecutionResult(succeeded=True, next_cursor="new")
+
+            async def interrupted(_sub):
+                self.assertEqual(list_due_subscriptions(path), [])
+                with self.assertRaises(SubscriptionError) as busy:
+                    await execute_subscription(path, sub_id, executor=fresh)
+                self.assertEqual(busy.exception.code, "subscription_running")
+                self.assertEqual(recover_interrupted_runs(path), 1)
+                self.assertEqual(recover_interrupted_runs(path), 0)
+                await execute_subscription(path, sub_id, executor=fresh)
+                return SubscriptionExecutionResult(succeeded=True, next_cursor="old")
+
+            with self.assertRaises(SubscriptionError) as lost:
+                asyncio.run(execute_subscription(path, sub_id, executor=interrupted))
+            self.assertEqual(lost.exception.code, "subscription_run_lost")
+            self.assertEqual(get_subscription(path, sub_id)["cursor_value"], "new")
+            self.assertEqual({run["status"] for run in list_subscription_runs(path, sub_id)}, {"failed", "succeeded"})
+
+            async def removed(_sub):
+                delete_subscription(path, sub_id)
+                return SubscriptionExecutionResult(succeeded=True, next_cursor="stale")
+
+            with self.assertRaises(SubscriptionError) as missing:
+                asyncio.run(execute_subscription(path, sub_id, executor=removed))
+            self.assertEqual(missing.exception.code, "subscription_not_found")
+            self.assertEqual(list_subscription_runs(path, sub_id), [])
+
+    def test_scheduled_run_rechecks_enabled_state_and_cancellation_clears_running(self) -> None:
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.db"
+            sub = create_subscription(path, provider="instagram", target_kind="favorites", target="")
+            sub_id = sub["id"]
+            update_subscription(path, sub_id, enabled=False)
+            executor = AsyncMock(side_effect=asyncio.CancelledError())
+            with self.assertRaises(SubscriptionError) as not_due:
+                asyncio.run(execute_subscription(path, sub_id, executor=executor, due_only=True))
+            self.assertEqual(not_due.exception.code, "subscription_not_due")
+            executor.assert_not_called()
+            self.assertEqual(list_subscription_runs(path, sub_id), [])
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(execute_subscription(path, sub_id, executor=executor))
+            after = get_subscription(path, sub_id)
+            self.assertEqual(after["last_status"], "failed")
+            self.assertEqual(after["last_error_code"], "subscription_interrupted")
+            self.assertIsNone(after["cursor_value"])
+
+    def test_account_adapter_uses_configured_session_and_rejects_incomplete_pages(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            session = root / "session.json"
+            session.write_text("{}")
+            kwargs = dict(
+                env={"INSTAGRAM_SESSION_FILE": str(session)}, cwd=root,
+                http_client=None, allowed_roots=[root], cursor="page1",
+            )
+            with patch("instagrapi.Client") as factory:
+                api = factory.return_value
+                api.user_info_by_username_v1.return_value.pk = 321
+                api.private_request.return_value = {
+                    "items": [{"code": "AB1"}, {"code": "CD2", "product_type": "clips"}],
+                    "next_max_id": "page2",
+                }
+                urls, cursor = client.get_account_page("test", **kwargs)
+                api.load_settings.assert_called_once_with(session)
+                self.assertEqual(api.private_request.call_args.args, ("feed/user/321/",))
+                self.assertEqual(api.private_request.call_args.kwargs["params"]["max_id"], "page1")
+                self.assertEqual(urls, ["https://www.instagram.com/p/AB1/", "https://www.instagram.com/reel/CD2/"])
+                self.assertEqual(cursor, "page2")
+                for page in (
+                    {"items": [{"code": "AB1"}], "next_max_id": "page1"},
+                    {"items": [{"code": "AB1"}], "more_available": True},
+                    {"items": [{"code": "AB1"}, {}], "next_max_id": "page2"},
+                ):
+                    api.private_request.return_value = page
+                    with self.assertRaises(auth.InstagramPlatformError):
+                        client.get_account_page("test", **kwargs)
+
+    def test_favorites_uses_its_own_cursor_and_resumes_the_failed_page(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "state.db"
+            session = root / "session.json"
+            session.write_text("{}")
+            calls = []
+
+            class Feed:
+                def instagram_saved_page(self, *, cursor, **kwargs):
+                    calls.append(cursor)
+                    if len(calls) == 1:
+                        return {"items": [], "next_cursor": "page2"}
+                    if len(calls) == 2:
+                        return {"status": "error"}
+                    return {"items": []}
+
+            sub = create_subscription(path, provider="instagram", target_kind="favorites", target="")
+            ctx = ToolContext(
+                cwd=root, env={"INSTAGRAM_SESSION_FILE": str(session)}, db_path=path,
+                data_dir=root, run_id="test", dry_run=False, http_client=Feed(),
+            )
+            tools = create_default_registry()
+            for status in (True, False, True):
+                run = asyncio.run(tools.run("subscription.run", {"subscription_id": sub["id"]}, ctx))
+                self.assertEqual(run.is_success, status, run.error)
+            self.assertEqual(calls, [None, "page2", "page2"])
+            self.assertEqual(get_subscription(path, sub["id"])["cursor_value"], "")
+            self.assertIsNone(db.get_sync_cursor(path, platform="instagram", cursor_name="saved"))
+
+    def test_account_failed_ingest_preserves_cursor_and_success_at_end_restarts_scan(self) -> None:
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "state.db"
+            sub = create_subscription(path, provider="instagram", target_kind="account", target="@test")
+            ctx = ToolContext(cwd=root, env={}, db_path=path, data_dir=root, run_id="test", dry_run=False)
+            tools = create_default_registry()
+            args = {"subscription_id": sub["id"]}
+
+            def run():
+                return asyncio.run(tools.run("subscription.run", args, ctx))
+
+            urls = ["https://www.instagram.com/p/AB1/"]
+            with (
+                patch.object(client, "get_account_page", side_effect=[(urls, "next"), (urls, None), (urls, None)]),
+                patch("mediagent.tools.defaults.create_default_registry") as registry,
+            ):
+                ok = ToolResult.success({"summary": {"downloaded": 1}})
+                registry.return_value.run = AsyncMock(side_effect=[ok, ToolResult.failure("unavailable", "Failed"), ok])
+                self.assertTrue(run().is_success)
+                self.assertEqual(get_subscription(path, sub["id"])["cursor_value"], "next")
+                failure = run()
+                self.assertFalse(failure.is_success)
+                self.assertEqual(failure.data["runs"][0]["run"]["status"], "failed")
+                self.assertEqual(get_subscription(path, sub["id"])["cursor_value"], "next")
+                self.assertTrue(run().is_success)
+                self.assertEqual(get_subscription(path, sub["id"])["cursor_value"], "")
+
     def test_target_normalization_for_instagram_jmcomic_and_favorites(self) -> None:
         ig_at = normalize_target("instagram", "account", "@Creator.One")
         ig_url = normalize_target("instagram", "account", "https://www.instagram.com/Creator.One/")
@@ -170,6 +337,17 @@ class SubscriptionEngineTests(unittest.TestCase):
             listed = asyncio.run(tools.run("subscription.list", {"provider": "jmcomic"}, context))
             self.assertTrue(listed.is_success)
             self.assertEqual(listed.data["count"], 1)
+
+            for operation, params in (
+                ("subscription.update", {"display_name": "Preview"}),
+                ("subscription.remove", {}),
+            ):
+                preview = asyncio.run(tools.run(
+                    operation, {"subscription_id": sub_id, **params}, replace(context, dry_run=True),
+                ))
+                self.assertTrue(preview.is_success)
+                self.assertTrue(preview.data["dry_run"])
+                self.assertEqual(get_subscription(db_path, sub_id), added.data["subscription"])
 
             updated = asyncio.run(
                 tools.run("subscription.update", {"subscription_id": sub_id, "display_name": "My Comic"}, context)

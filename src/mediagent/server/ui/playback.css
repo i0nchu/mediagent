@@ -1,0 +1,78 @@
+/* Keep the controls legible over any frame, independently of the workspace theme. */
+#player:has(.playback-controls) { container:playback / inline-size; background:#08090b }
+#player video { cursor:pointer; touch-action:manipulation }
+.audio-art { display:grid; place-items:center; width:72px; height:72px; border-radius:20px; color:#abc0ff; background:#202841 }
+.audio-art svg { width:36px; height:36px }
+.playback-controls {
+  position:absolute; inset:auto max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
+  display:flex; align-items:center; padding:4px 8px; gap:4px; color:#fff; background:#15171ee8;
+  border:1px solid #ffffff26; border-radius:14px; font-size:.8125rem; font-variant-numeric:tabular-nums;
+  transition:opacity 160ms var(--ease-out);
+}
+.playback-controls.idle:not(:has(:focus-visible)) { opacity:0; pointer-events:none }
+#player .playback-controls button {
+  position:static; translate:none; color:inherit; background:none; padding:0 4px;
+  min-width:44px; min-height:44px; flex:none; border-radius:var(--edge);
+}
+#player .playback-controls button[aria-pressed=true] { background:#345bea }
+#player .playback-controls :focus-visible { outline:2px solid #a7c2ff; outline-offset:-2px }
+.playback-controls svg { width:20px; height:20px }
+.playback-controls [data-play] svg { fill:currentColor }
+.playback-time { white-space:nowrap }
+#player .playback-controls [data-rate] { font-weight:600; font-size:.8125rem; min-width:48px }
+#playback-rates {
+  position:fixed; margin:0; inset:auto; color:white; background:#1a1c22;
+  border:1px solid #ffffff26; border-radius:12px; padding:4px; max-width:calc(100% - 16px);
+  overflow:auto; overscroll-behavior:contain;
+}
+#playback-rates:popover-open { display:grid; grid-template-columns:repeat(4,minmax(52px,1fr)); gap:4px }
+.playback-message:not(:empty) {
+  position:absolute; bottom:calc(100% + 8px); padding:6px 12px; border-radius:8px;
+  background:#15171ee8; color:white;
+}
+#player .playback-controls input {
+  --amount:0%;
+  appearance:none; -webkit-appearance:none; margin:0; padding:0; height:44px; border:none; box-shadow:none;
+  background:linear-gradient(to right,#7a9cff var(--amount),#ffffff4d var(--amount)) center / 100% 4px no-repeat;
+  cursor:pointer; touch-action:pan-y pinch-zoom;
+}
+#player .playback-controls [data-seek] { flex:1; min-width:48px; margin-inline:8px }
+.playback-controls [data-volume] { width:80px }
+.playback-controls input::-webkit-slider-thumb {
+  appearance:none; -webkit-appearance:none; width:12px; height:12px; background:white; border-radius:50%;
+}
+.playback-controls input::-moz-range-thumb { width:12px; height:12px; background:white; border:0; border-radius:50% }
+#player .playback-controls input:disabled { opacity:.5; cursor:default }
+@container playback (max-width:600px) {
+  .playback-controls {
+    inset-inline:8px; bottom:8px; display:grid; gap:0;
+    grid-template-columns:auto auto minmax(0,1fr) auto auto auto;
+  }
+  .playback-controls [data-play] { grid-area:2/1 }
+  .playback-controls [data-seek] { grid-area:1/1/2/5; width:calc(100% - 16px) }
+  .playback-time { grid-area:1/5/2/7; font-size:.75rem }
+  .playback-controls [data-mute] { grid-area:2/2 }
+  .playback-controls [data-volume] { grid-area:2/3; width:100% }
+  .playback-controls [data-rate] { grid-area:2/4 }
+  .playback-controls [data-pip] { grid-area:2/5 }
+  .playback-controls [data-fullscreen] { grid-area:2/6 }
+}
+@media (max-width:560px) and (max-height:480px) {
+  .audio-art { margin-bottom:96px; height:44px; width:44px; border-radius:12px }
+}
+@media (hover:hover) and (pointer:fine) {
+  #player .playback-controls button:hover { background:#ffffff24 }
+  #player .playback-controls input:enabled:hover { background-size:100% 6px }
+}
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.keyboard) #playback-rates:popover-open {
+    transform-origin:bottom right; transition:opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+    @starting-style { opacity:0; transform:scale(.96) }
+  }
+}
+@media (prefers-reduced-transparency:no-preference) and (prefers-contrast:no-preference) {
+  .playback-controls { backdrop-filter:blur(16px); background:#12161dc9 }
+}
+@media (prefers-reduced-transparency:reduce), (prefers-contrast:more) {
+  .playback-controls { background:#15171e; border-color:white }
+}

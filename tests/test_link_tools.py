@@ -1,6 +1,5 @@
 import asyncio
 import json
-import sqlite3
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -189,6 +188,14 @@ class LinkResolverTests(unittest.TestCase):
         self.assertEqual(result["status"], "resolved")
         self.assertEqual(result["mime_type"], "video/quicktime")
         self.assertEqual(result["details"]["validation"], "extension_fallback")
+
+    def test_mov_extension_does_not_turn_an_error_document_into_a_video(self) -> None:
+        url = f"https://{PUBLIC_TEST_IP}/error.mov"
+        fake = FakeLinkHttpClient()
+        fake.heads[url] = HttpResponse(200, {"Content-Type": "text/plain", "Content-Length": "4"}, b"")
+        result = default_link_resolver_registry().resolve(url, request=ResolveRequest(http_client=fake))
+        self.assertEqual(result["status"], "skipped")
+        self.assertEqual(result["skip_reason"], "unsupported_media_type")
 
     def test_direct_media_resolver_rejects_unsupported_mime(self) -> None:
         url = f"https://{PUBLIC_TEST_IP}/note.txt"
@@ -876,6 +883,82 @@ class LinkResolverTests(unittest.TestCase):
 
 
 class LinkQueueAndSyncTests(unittest.TestCase):
+    def test_credential_urls_are_rejected_before_queueing(self) -> None:
+        registry = create_default_registry()
+        url = "https://user:private-value@1.1.1.1/image.jpg"
+        for tool, options in (
+            ("media.add", {"input": url}),
+            ("link.media.sync", {"url": url}),
+            ("link.queue.upsert", {"urls": ["https://1.1.1.1/ok.jpg", url]}),
+        ):
+            with self.subTest(tool=tool), TemporaryDirectory() as temp_dir:
+                db_path = Path(temp_dir) / "state.sqlite3"
+                context = ToolContext.from_env(
+                    env={"MEDIAGENT_DB_PATH": str(db_path)}, cwd=Path(temp_dir), http_client=FakeLinkHttpClient(),
+                )
+                result = asyncio.run(registry.run(tool, options, context))
+                self.assertFalse(result.is_success)
+                self.assertEqual(result.error.code, "unsafe_url")
+                self.assertNotIn("private-value", str(result.to_dict()))
+                self.assertFalse(db_path.exists())
+
+    def test_invalid_selector_never_claims_unrelated_queued_links(self) -> None:
+        registry = create_default_registry()
+        http = FakeLinkHttpClient()
+        with TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "state.sqlite3"
+            context = ToolContext.from_env(
+                env={"MEDIAGENT_DB_PATH": str(db_path)}, cwd=Path(temp_dir), http_client=http,
+            )
+            queued = asyncio.run(registry.run("link.queue.upsert", {"url": "https://1.1.1.1/a.jpg"}, context))
+            self.assertTrue(queued.is_success)
+            before = db.list_links(db_path)
+            for selection in ({"link_id": 999}, {"link_ids": [1, 999]}, {"link_ids": []}, {"urls": []},
+                              {"url": "https://1.1.1.1/b.jpg", "link_id": 999}):
+                with self.subTest(selection=selection):
+                    result = asyncio.run(registry.run("link.media.sync", selection, context))
+                    self.assertFalse(result.is_success)
+                    self.assertEqual(db.list_links(db_path), before)
+                    self.assertFalse(http.calls)
+
+    def test_explicit_add_reports_skipped_source_with_retry_policy(self) -> None:
+        registry = create_default_registry()
+        url = "https://1.1.1.1/a.jpg"
+        for status, category, retry in ((404, "network", False), (429, "rate_limit", True), (503, "network", True)):
+            with self.subTest(status=status), TemporaryDirectory() as temp_dir:
+                http = FakeLinkHttpClient()
+                http.heads[url] = HttpResponse(status, {}, b"")
+                context = ToolContext.from_env(
+                    env={"MEDIAGENT_DB_PATH": str(Path(temp_dir) / "state.sqlite3")},
+                    cwd=Path(temp_dir), http_client=http,
+                )
+                result = asyncio.run(registry.run("media.add", {"input": url}, context))
+                self.assertFalse(result.is_success)
+                self.assertEqual(result.error.code, f"http_{status}")
+                self.assertEqual(result.error.category.value, category)
+                self.assertIs(result.error.details["retryable"], retry)
+                self.assertEqual(result.data["summary"]["failed"], 1)
+                self.assertFalse(result.data["asset_ids"])
+
+    def test_truncated_download_does_not_create_an_asset(self) -> None:
+        url = "https://1.1.1.1/truncated.jpg"
+        http = FakeLinkHttpClient()
+        headers = {"Content-Type": "image/jpeg", "Content-Length": "10"}
+        http.heads[url] = HttpResponse(200, headers, b"")
+        http.gets[url] = HttpResponse(200, headers, b"short")
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            context = ToolContext.from_env(
+                env={"MEDIAGENT_DB_PATH": str(root / "state.sqlite3"), "MEDIAGENT_DATA_DIR": temp_dir},
+                cwd=root, http_client=http,
+            )
+            result = asyncio.run(create_default_registry().run("media.add", {"input": url}, context))
+            self.assertFalse(result.is_success)
+            self.assertEqual(result.data["summary"]["files_failed"], 1)
+            self.assertFalse(list(root.rglob("*.jpg")))
+            self.assertFalse(list(root.rglob("*.partial")))
+            self.assertFalse(result.data["asset_ids"])
+
     def test_link_media_sync_routes_nhentai_to_exact_comic_adapter(self) -> None:
         registry = create_default_registry()
         comic_result = ToolResult.success(
@@ -1318,8 +1401,8 @@ class LinkQueueAndSyncTests(unittest.TestCase):
         self.assertTrue(result.is_success)
         self.assertEqual(result.data["summary"]["downloaded"], 1)
         self.assertEqual(len(files), 1)
-        self.assertIn("/library/1_1_1_1/photo/2026/07/", str(written_files[0]))
-        self.assertNotIn("/library/telegram/", str(written_files[0]))
+        self.assertIn("/library/1_1_1_1/photo/2026/07/", written_files[0].as_posix())
+        self.assertNotIn("/library/telegram/", written_files[0].as_posix())
         self.assertEqual(metadata["origin_source"], "1_1_1_1")
         self.assertEqual(metadata["ingested_from"]["platform"], "telegram")
         self.assertEqual(metadata["ingested_from"]["message_id"], "7")
@@ -1552,7 +1635,7 @@ class LinkQueueAndSyncTests(unittest.TestCase):
         self.assertEqual(result.data["summary"]["downloaded"], 1)
         self.assertEqual(len(files), 1)
         self.assertEqual(len(written_files), 1)
-        self.assertIn("/library/reddit/video/2026/07/", str(written_files[0]))
+        self.assertIn("/library/reddit/video/2026/07/", written_files[0].as_posix())
         self.assertEqual(metadata["origin_source"], "reddit")
         self.assertEqual(metadata["ingested_from"]["platform"], "telegram")
         self.assertEqual(metadata["reddit"]["audio_status"], "not_merged")
@@ -1890,7 +1973,7 @@ class LinkQueueAndSyncTests(unittest.TestCase):
                 },
                 skip_reason="requires_auth",
             )
-            with sqlite3.connect(db_path) as connection:
+            with db.connect(db_path) as connection:
                 count = connection.execute("SELECT COUNT(*) FROM link_queue").fetchone()[0]
 
         self.assertTrue(first["is_new"])
@@ -2423,7 +2506,7 @@ class LinkQueueAndSyncTests(unittest.TestCase):
             )
             files = db.list_media_files(db_path, platform="reddit")
             media_get_calls = [call for call in http.calls if call == ("GET_LIMITED", media_url)]
-            with sqlite3.connect(db_path) as connection:
+            with db.connect(db_path) as connection:
                 item_count = connection.execute(
                     "SELECT COUNT(*) FROM media_items WHERE platform = 'reddit'"
                 ).fetchone()[0]
@@ -2469,7 +2552,7 @@ class LinkQueueAndSyncTests(unittest.TestCase):
 
             result = asyncio.run(registry.run("link.media.sync", {"db_path": str(db_path), "url": page_url}, context))
             files = db.list_media_files(db_path, platform="reddit")
-            with sqlite3.connect(db_path) as connection:
+            with db.connect(db_path) as connection:
                 row = connection.execute(
                     "SELECT status, metadata_json FROM media_items WHERE platform = 'reddit' AND remote_id = 't3_abc123'"
                 ).fetchone()

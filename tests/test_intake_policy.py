@@ -1,12 +1,14 @@
 import hashlib
+import io
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
+from unittest.mock import patch
 
-from mediagent.core.http import HttpResponse, StreamDownloadResult, StreamSizeLimitExceeded, UrllibHttpClient
+from mediagent.core.http import DownloadIntegrityError, HttpResponse, StreamDownloadResult, StreamSizeLimitExceeded, UrllibHttpClient
 from mediagent.core.intake_policy import (
     DEFAULT_MAX_AUDIO_BYTES,
     DEFAULT_MAX_DOCUMENT_BYTES,
@@ -199,6 +201,53 @@ class DownloadPolicyTests(unittest.TestCase):
 
 
 class StreamingDownloadTests(unittest.TestCase):
+    def test_stream_refuses_wrong_ranges_before_appending_and_restarts_on_full_body(self) -> None:
+        url = "https://1.1.1.1/video.mp4"
+        with TemporaryDirectory() as directory, patch("mediagent.core.http.build_opener") as opener:
+            client = UrllibHttpClient()
+            dest = Path(directory) / "video.mp4.partial"
+            dest.write_bytes(b"aaa")
+            for content_range in (None, "bytes 1-3/4", "bytes 3-5/7", "bytes 3-5/*", "bytes 3-6/7"):
+                with self.subTest(content_range=content_range):
+                    response = io.BytesIO(b"bbb")
+                    response.url = url
+                    response.status = 206
+                    response.headers = {"Content-Length": "3"}
+                    if content_range:
+                        response.headers["Content-Range"] = content_range
+                    opener.return_value.open.return_value = response
+                    with self.assertRaises(DownloadIntegrityError):
+                        client.stream_to_file(url, dest, resume_from=3)
+                    self.assertEqual(dest.read_bytes(), b"aaa")
+
+            response = io.BytesIO(b"complete")
+            response.url = url
+            response.status = 200
+            response.headers = {"Content-Length": "8"}
+            opener.return_value.open.return_value = response
+            result = client.stream_to_file(url, dest, resume_from=3)
+            self.assertFalse(result.resumed)
+            self.assertEqual(dest.read_bytes(), b"complete")
+
+    def test_short_stream_does_not_replace_a_managed_file(self) -> None:
+        url = "https://1.1.1.1/video.mp4"
+        with TemporaryDirectory() as directory, patch("mediagent.core.http.build_opener") as opener:
+            target = Path(directory) / "video.mp4"
+            target.write_bytes(b"original")
+            context = ToolContext.from_env(env={"MEDIAGENT_LIBRARY_DIR": directory}, cwd=target.parent)
+            response = io.BytesIO(b"abc")
+            response.url = url
+            response.status = 200
+            response.headers = {"Content-Type": "video/mp4", "Content-Length": "9"}
+            opener.return_value.open.return_value = response
+            result = link_tools._download_file_safely(
+                context, {}, url=url, target_path=target, overwrite=True, expected_mime_prefix="video/",
+            )
+            self.assertFalse(result.is_success)
+            self.assertEqual(result.error.code, "download_validation_failed")
+            self.assertEqual(target.read_bytes(), b"original")
+            self.assertFalse(target.with_suffix(".mp4.partial").exists())
+
     def test_urllib_stream_to_file_supports_chunked_progress_resume_and_size_limit(self) -> None:
         payload = b"0123456789abcdef" * 1024  # 16 KiB
 

@@ -99,6 +99,13 @@ def build_parser() -> argparse.ArgumentParser:
     initialize.add_argument("--json", action="store_true", help="Emit complete machine-readable JSON.")
     initialize.set_defaults(handler=handle_init)
 
+    migrate = subcommands.add_parser("migrate", help="Inspect a V1 library or upgrade a consistent SQLite copy.")
+    migration_mode = migrate.add_mutually_exclusive_group(required=True)
+    migration_mode.add_argument("--output", type=Path, help="New database file, never an existing path.")
+    migration_mode.add_argument("--dry-run", action="store_true", help="Check the configured database read-only.")
+    migrate.add_argument("--json", action="store_true", help="Print machine-readable counts.")
+    migrate.set_defaults(handler=handle_migrate)
+
     add = subcommands.add_parser("add", help="Add a URL, local media file, or directory.")
     add.add_argument("input", help="URL, local media file, or directory to add.")
     add.add_argument("--overwrite", action="store_true", help="Replace an existing target file.")
@@ -118,7 +125,7 @@ def build_parser() -> argparse.ArgumentParser:
     remove.add_argument("--json", action="store_true", help="Emit complete machine-readable JSON.")
     remove.set_defaults(handler=handle_asset_remove)
 
-    restore = subcommands.add_parser("restore", help="Restore one removed Asset.")
+    restore = subcommands.add_parser("restore", help="Restore the removed files of one Asset.")
     restore.add_argument("asset_id", help="Stable Mediagent Asset identifier.")
     restore.add_argument("--json", action="store_true", help="Emit complete machine-readable JSON.")
     restore.set_defaults(handler=handle_asset_restore)
@@ -365,6 +372,42 @@ def handle_tools_list(args: argparse.Namespace) -> int:
     return EXIT_SUCCESS
 
 
+def handle_migrate(args: argparse.Namespace) -> int:
+    import sqlite3
+
+    from mediagent.core import db, work_migration
+
+    context = ToolContext.from_env(dry_run=args.dry_run, cwd=Path.cwd())
+    source = context.db_path or ((context.data_dir or Path.cwd() / "data") / "mediagent.sqlite3")
+    try:
+        report = work_migration.inspect(source)
+        if not args.dry_run:
+            work_migration.snapshot(source, args.output)
+            db.initialize_database(args.output, recovery_copy=False)
+            # Prebuild on the isolated copy so the first reader need not index the library.
+            from mediagent.server import work_catalog
+
+            work_catalog.refresh(args.output)
+            with db.connect(args.output) as connection:
+                work_migration.verify(connection)
+                for table in ("works", "work_members", "library_entries", "content_blobs"):
+                    report[table] = connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                report["needs_review"] = connection.execute("SELECT COUNT(*) FROM works WHERE review").fetchone()[0]
+        report["dry_run"] = bool(args.dry_run)
+    except (ValueError, sqlite3.Error, OSError) as error:
+        return emit_tool_failure(
+            tool="migrate", code="migration_failed",
+            message=str(error) if isinstance(error, ValueError) else "Cannot read the database or create a verified copy.",
+            json_output=args.json, compact_human=True,
+        )
+    if args.json:
+        print_json(report)
+    else:
+        for key, value in report.items():
+            print(f"{key}: {value}")
+    return EXIT_SUCCESS
+
+
 def handle_init(args: argparse.Namespace) -> int:
     return run_tool_command(
         tool="core.db.init",
@@ -380,6 +423,7 @@ def handle_serve(args: argparse.Namespace) -> int:
     try:
         import uvicorn
 
+        from mediagent.server import auth as server_auth
         from mediagent.server.app import create_app
     except ImportError:
         print(
@@ -390,6 +434,12 @@ def handle_serve(args: argparse.Namespace) -> int:
         return EXIT_VALIDATION_ERROR
 
     context = ToolContext.from_env(dry_run=False, cwd=Path.cwd())
+    if server_auth.is_non_loopback_host(args.host) and not server_auth.AuthConfig.from_env(context.env).enabled:
+        print(
+            f"WARNING: Binding {args.host}:{args.port} without {server_auth.API_TOKEN_ENV} configured. "
+            "WebUI and API requests are unauthenticated.",
+            file=sys.stderr,
+        )
     data_dir = context.data_dir or (Path.cwd() / "data")
     library_dir = context.library_dir or (Path.cwd() / "library")
     db_path = context.db_path or (data_dir / "mediagent.sqlite3")
@@ -401,7 +451,7 @@ def handle_serve(args: argparse.Namespace) -> int:
         env=context.env,
         enable_worker=not bool(args.no_worker),
     )
-    uvicorn.run(app, host=args.host, port=args.port)
+    uvicorn.run(app, host=args.host, port=args.port, access_log=False)
     return EXIT_SUCCESS
 
 

@@ -120,10 +120,10 @@ def resolve_artwork_from_url(
             details={"status_code": status_code, "response": redact_secrets(payload)},
         )
     illust = payload.get("illust") if isinstance(payload.get("illust"), dict) else None
-    if not illust:
+    if not illust or str(illust.get("id")) != illust_id:
         raise PixivLinkError(
             "pixiv_artwork_resolve_failed",
-            "Pixiv artwork detail response did not include an illust object.",
+            "Pixiv artwork detail response did not include the requested artwork.",
             details={"status_code": status_code, "reason": "missing_illust"},
         )
     unavailable_reason = pixiv_parser.pixiv_unavailable_reason(illust)
@@ -135,15 +135,35 @@ def resolve_artwork_from_url(
         )
     ugoira_metadata = None
     if include_ugoira_metadata and illust.get("type") == "ugoira":
-        metadata_payload, _, metadata_status = pixiv_client.get_ugoira_metadata(
+        ugoira_metadata = require_ugoira_metadata(
             http_client=http_client,
             access_token=access_token,
             illust_id=illust_id,
             timeout=timeout,
         )
-        if metadata_status == 200:
-            ugoira_metadata = metadata_payload
     return pixiv_parser.parse_illust(illust, ugoira_metadata=ugoira_metadata)
+
+
+def require_ugoira_metadata(
+    *, http_client: Any, access_token: str, illust_id: str, timeout: float = 30.0,
+) -> dict[str, Any]:
+    """Never silently substitute the poster when an animation was requested."""
+    payload, rate_limit, status = pixiv_client.get_ugoira_metadata(
+        http_client=http_client, access_token=access_token, illust_id=illust_id, timeout=timeout,
+    )
+    metadata = payload.get("ugoira_metadata") if isinstance(payload, dict) else None
+    urls = metadata.get("zip_urls") if isinstance(metadata, dict) else None
+    if status == 200 and isinstance(urls, dict) and (urls.get("medium") or urls.get("original")):
+        return payload
+    code = "pixiv_artwork_resolve_failed"
+    if status == 429:
+        code = "pixiv_rate_limited"
+    elif status in (401, 403):
+        code = "pixiv_auth_failed"
+    raise PixivLinkError(
+        code, "Pixiv did not return the requested animation archive.",
+        details={"status_code": status, "rate_limit": rate_limit},
+    )
 
 
 def pixiv_error_details(code: str, details: dict[str, Any] | None = None) -> dict[str, Any]:

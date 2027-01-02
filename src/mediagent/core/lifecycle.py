@@ -11,7 +11,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from mediagent.core import assets, db, library_content
+from mediagent.core import assets, db, library_content, works
+from mediagent.core.filesystem import lexical_path as _lexical_path, require_safe_path as _require_safe_path
 
 
 DEFAULT_TRASH_RETENTION_DAYS = 30
@@ -28,6 +29,7 @@ def remove_asset(
 
     _prepare_database(db_path, dry_run=False)
     asset_id = str(assets.load_asset(db_path, asset_id)["id"])
+    _guard_legacy_asset(db_path, asset_id)
     root = _library_root(library_root)
     namespace = _managed_namespace(root, create=False)
     _recover_incomplete_moves(db_path, asset_id=asset_id, root=root, namespace=namespace)
@@ -139,6 +141,7 @@ def remove_asset(
             )
         _try_finish_asset_operation(db_path, operation_id, state="failed")
         raise
+    works.sync_pending(db_path)
     return {
         "changed": True,
         "result": "removed",
@@ -150,10 +153,11 @@ def remove_asset(
 
 
 def restore_asset(db_path: Path, *, asset_id: str, library_root: Path) -> dict[str, Any]:
-    """Restore every recoverable representation of one removed Asset."""
+    """Restore all removed representations, including those of a partly active Asset."""
 
     _prepare_database(db_path, dry_run=False)
     asset_id = str(assets.load_asset(db_path, asset_id)["id"])
+    _guard_legacy_asset(db_path, asset_id, restore=True)
     root = _library_root(library_root)
     namespace = _managed_namespace(root, create=False)
     _recover_incomplete_moves(db_path, asset_id=asset_id, root=root, namespace=namespace)
@@ -163,7 +167,7 @@ def restore_asset(db_path: Path, *, asset_id: str, library_root: Path) -> dict[s
     asset, entries = _asset_entries(db_path, asset_id)
     if asset["state"] == "purged":
         raise ValueError("A permanently purged Asset cannot be restored.")
-    if asset["state"] == "active":
+    if asset["state"] == "active" and not any(entry["state"] == "removed" for entry in entries):
         return {
             "changed": False,
             "result": "already_active",
@@ -272,15 +276,8 @@ def restore_asset(db_path: Path, *, asset_id: str, library_root: Path) -> dict[s
                     "UPDATE asset_representations SET active = 1, last_seen_at = ? WHERE library_entry_id = ?",
                     (now, entry_id),
                 )
-            connection.execute(
-                """
-                UPDATE assets
-                SET state = 'active', removed_at = NULL, purged_at = NULL,
-                    purge_reason = NULL, updated_at = ?
-                WHERE id = ?
-                """,
-                (now, asset["id"]),
-            )
+            # A restored archive or original may replace the current primary.
+            assets.refresh_asset_in_transaction(connection, asset_id=asset["id"], now=now)
             operation_state = "cleanup_pending" if duplicate_cleanup else "completed"
             connection.execute(
                 "UPDATE asset_operations SET state = ?, completed_at = ? WHERE id = ?",
@@ -302,6 +299,7 @@ def restore_asset(db_path: Path, *, asset_id: str, library_root: Path) -> dict[s
         root=root,
         namespace=namespace,
     )
+    works.sync_pending(db_path)
     return {
         "changed": True,
         "result": "restored",
@@ -326,16 +324,30 @@ def purge_trash(
     if retention_days < 0:
         raise ValueError("Trash retention days must not be negative.")
     _prepare_database(db_path, dry_run=dry_run)
+    if not dry_run:
+        works.sync_pending(db_path)
+    with db.connect(db_path) as connection:
+        works.guard_legacy(connection)
     current = now or datetime.now(UTC)
     cutoff = current - timedelta(days=retention_days)
     root = _library_root(library_root)
     namespace = _managed_namespace(root, create=False)
+    with db.connect(db_path) as connection:
+        protected = {r[0] for r in connection.execute(
+            """SELECT DISTINCT r.entry_id FROM library_entries e
+               JOIN member_entries r ON r.entry_id=e.id AND r.role!='retired'
+               JOIN work_members m ON m.id=r.member_id JOIN works w ON w.id=m.work_id
+               WHERE e.state='removed' AND (w.review=1 OR m.state='active' OR (
+                   m.state='removed' AND m.detached=1 AND (m.removed_at IS NULL OR m.removed_at>?)
+               ))""", (cutoff.isoformat(),),
+        )}
     if not dry_run:
         _recover_incomplete_purges(
             db_path,
             root=root,
             namespace=namespace,
             completed_at=current.isoformat(),
+            protected=protected,
         )
         _finalize_ready_purged_assets(db_path, completed_at=current.isoformat())
     due_assets = _due_removed_assets(db_path, cutoff.isoformat())
@@ -348,6 +360,9 @@ def purge_trash(
                 continue
             removed_at = entry.get("removed_at") or asset.get("removed_at")
             if not removed_at or str(removed_at) > cutoff.isoformat():
+                continue
+            if entry["id"] in protected:
+                blocked.append({"asset_id": asset_id, "entry_id": entry["id"], "reason": "member_retained"})
                 continue
             if not entry.get("trash_path"):
                 blocked.append({"asset_id": asset_id, "entry_id": entry["id"], "reason": "entry_not_removed"})
@@ -499,12 +514,47 @@ def purge_trash(
                 state="completed",
                 completed_at=completed,
             )
+    expired = _expire_detached(db_path, cutoff.isoformat())
     return {
         **plan,
+        "members_expired": expired,
         "paths_unlinked": paths_unlinked,
         "assets_purged": len(purged_assets),
         "failed": failed,
     }
+
+
+def _guard_legacy_asset(db_path: Path, asset_id: str, *, restore: bool = False) -> None:
+    works.sync_pending(db_path)
+    with db.connect(db_path) as connection:
+        works.guard_legacy(connection, asset_id=asset_id, restore=restore)
+
+
+def _expire_detached(db_path: Path, cutoff: str) -> int:
+    """Expire individual references even if a younger removal or live Work keeps the bytes."""
+    with db.connect(db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        works.guard_legacy(connection)
+        expired = connection.execute(
+            """UPDATE work_members AS m SET state='purged'
+               WHERE m.state='removed' AND m.detached=1 AND m.removed_at<=?
+                 AND EXISTS (SELECT 1 FROM works w WHERE w.id=m.work_id AND w.review=0)
+                 AND EXISTS (SELECT 1 FROM member_entries r WHERE r.member_id=m.id AND r.role!='retired')
+                 AND NOT EXISTS (
+                    SELECT 1 FROM member_entries r
+                    JOIN library_entries e ON e.id=r.entry_id
+                    WHERE r.member_id=m.id AND r.role!='retired' AND e.state!='purged'
+                      AND NOT EXISTS (
+                        SELECT 1 FROM member_entries r2 JOIN work_members sibling ON sibling.id=r2.member_id
+                        WHERE r2.entry_id=e.id AND r2.role!='retired' AND sibling.id!=m.id
+                          AND (sibling.state='active' OR (sibling.state='removed' AND sibling.removed_at>?))
+                      )
+                 ) RETURNING work_id""", (cutoff, cutoff),
+        ).fetchall()
+        connection.executemany(
+            "UPDATE works SET revision=revision+1 WHERE id=?", {(r[0],) for r in expired},
+        )
+        return len(expired)
 
 
 def _asset_entries(db_path: Path, asset_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -633,32 +683,6 @@ def _trash_boundary(path: Path, *, root: Path, namespace: Path) -> Path:
         return trash_root
     _require_safe_path(candidate, namespace, allow_missing=True)
     return namespace
-
-
-def _lexical_path(path: Path) -> Path:
-    return Path(os.path.abspath(os.fspath(path.expanduser())))
-
-
-def _require_safe_path(path: Path, boundary: Path, *, allow_missing: bool) -> None:
-    candidate = _lexical_path(path)
-    root = _lexical_path(boundary)
-    try:
-        relative = candidate.relative_to(root)
-    except ValueError as exc:
-        raise ValueError("Managed content path is outside its configured boundary.") from exc
-
-    paths = [root, *(root / Path(*relative.parts[:index]) for index in range(1, len(relative.parts) + 1))]
-    for index, component in enumerate(paths):
-        try:
-            metadata = component.lstat()
-        except FileNotFoundError:
-            if allow_missing:
-                return
-            raise ValueError("Managed content is missing or is not a regular file.")
-        if stat.S_ISLNK(metadata.st_mode):
-            raise ValueError("Managed content path contains a symbolic link.")
-        if index < len(paths) - 1 and not stat.S_ISDIR(metadata.st_mode):
-            raise ValueError("Managed content parent is not a directory.")
 
 
 def _require_safe_regular_content(path: Path, boundary: Path, checksum: str) -> None:
@@ -1020,6 +1044,7 @@ def _recover_incomplete_purges(
     root: Path,
     namespace: Path,
     completed_at: str,
+    protected: set[str] | None = None,
 ) -> None:
     with db.connect(db_path) as connection:
         rows = connection.execute(
@@ -1043,6 +1068,8 @@ def _recover_incomplete_purges(
             if isinstance(plan, dict) and plan.get("entry_id"):
                 plans_by_entry.setdefault(str(plan["entry_id"]), []).append(plan)
         for entry_id, entry_plans in plans_by_entry.items():
+            if protected and entry_id in protected:
+                continue
             with db.connect(db_path) as connection:
                 entry = connection.execute(
                     """
@@ -1233,6 +1260,8 @@ def _insert_asset_operation(
     created_at: str,
 ) -> None:
     with db.connect(db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        works.guard_legacy(connection)
         connection.execute(
             """
             INSERT INTO asset_operations (
