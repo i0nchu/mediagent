@@ -7,9 +7,11 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import stat
 import uuid
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -1459,6 +1461,7 @@ def rename_entry(
     name: str,
     external_ref: str | None = None,
     library_root: Path | None = None,
+    revalidate: Callable[[sqlite3.Connection], None] | None = None,
 ) -> dict[str, Any]:
     entry = _entry_details(db_path, entry_id)
     if entry is None:
@@ -1478,7 +1481,7 @@ def rename_entry(
         _require_safe_regular_content(source, root, str(entry["checksum"]))
     planned = _latest_operation(db_path, entry_id=entry_id, operation_type="rename")
     if (
-        planned
+        revalidate is None and planned
         and planned["state"] == "planned"
         and planned.get("target_path")
         and _lexical_path(Path(str(planned.get("original_path") or ""))) == source
@@ -1518,6 +1521,16 @@ def rename_entry(
     operation_id = f"ren_{uuid.uuid4().hex}"
     now = datetime.now(UTC).isoformat()
     with db.connect(db_path) as connection:
+        if revalidate is not None:
+            # Hashing can take seconds. Recheck consent under the same writer
+            # lock that records the intent, before touching either filename.
+            connection.execute("BEGIN IMMEDIATE")
+            revalidate(connection)
+            if not connection.execute(
+                "SELECT 1 FROM library_entries WHERE id=? AND local_path=? AND content_blob_id=? AND state='active'",
+                (entry_id, str(source), entry["content_blob_id"]),
+            ).fetchone():
+                raise ValueError("revision_conflict")
         connection.execute(
             """
             INSERT INTO library_operations (
@@ -1536,11 +1549,23 @@ def rename_entry(
             ),
         )
 
-    if content_changed:
-        _rewrite_cbz_title(source=source, target=target, title=display_name)
-        source.unlink()
-    else:
-        _move_file(source, target)
+    try:
+        if content_changed:
+            _rewrite_cbz_title(source=source, target=target, title=display_name)
+            source.unlink()
+        else:
+            _rename_exclusive(source, target)
+    except Exception as exc:
+        # Keep a recoverable plan whenever publication may have succeeded.
+        if isinstance(exc, FileExistsError) or (source.is_file() and not target.exists()):
+            with db.connect(db_path) as connection:
+                connection.execute(
+                    "UPDATE library_operations SET state='failed', completed_at=? WHERE id=?",
+                    (datetime.now(UTC).isoformat(), operation_id),
+                )
+        if isinstance(exc, (BadZipFile, ElementTree.ParseError)):
+            raise ValueError("Invalid managed comic archive.") from None
+        raise
     return _complete_rename(
         db_path,
         entry=entry,
@@ -1701,6 +1726,13 @@ def _complete_rename(
             "UPDATE library_operations SET state = 'completed', completed_at = ? WHERE id = ?",
             (completed_at, operation_id),
         )
+        if db._table_exists(connection, "member_entries"):
+            connection.execute("""
+                UPDATE works SET revision=revision+1 WHERE id IN (
+                    SELECT m.work_id FROM member_entries e JOIN work_members m ON m.id=e.member_id
+                    WHERE e.entry_id=? AND e.role!='retired' AND m.state!='purged'
+                )
+            """, (entry_id,))
     return {
         "changed": True,
         "result": "renamed",
@@ -1983,6 +2015,15 @@ def _renamed_filename(source: Path, name: str) -> tuple[str, str]:
     return filename, display_name
 
 
+def _rename_exclusive(source: Path, target: Path) -> None:
+    """Publish in the same directory without replacing a late-arriving file."""
+    if os.name == "nt":
+        os.rename(source, target)  # Windows rename fails if the destination exists.
+    else:
+        os.link(source, target, follow_symlinks=False)
+        source.unlink()
+
+
 def _rewrite_cbz_title(*, source: Path, target: Path, title: str) -> None:
     partial = target.with_name(f".mediagent-rename-{uuid.uuid4().hex}.partial")
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -2010,7 +2051,7 @@ def _rewrite_cbz_title(*, source: Path, target: Path, title: str) -> None:
                 output_archive.writestr(copied, content)
             if not found_comic_info:
                 raise ValueError("CBZ rename requires a root-level ComicInfo.xml.")
-        os.replace(partial, target)
+        _rename_exclusive(partial, target)
     except Exception:
         partial.unlink(missing_ok=True)
         raise

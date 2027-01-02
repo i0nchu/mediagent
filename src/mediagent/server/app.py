@@ -548,6 +548,26 @@ def create_app(
             except OSError:
                 raise HTTPException(409, detail={"code": "content_unavailable"}) from None
 
+    @app.post("/api/works/{work_id}/members/{member_id}/rename")
+    async def rename_member(work_id: str, member_id: str, payload: protocol.MemberRename) -> dict[str, Any]:
+        async with mutations:
+            try:
+                return await run_in_threadpool(
+                    work_catalog.rename_member, db_path, library_dir, work_id, member_id, **payload.model_dump()
+                )
+            except FileExistsError:
+                raise HTTPException(409, detail={"code": "filename_conflict"}) from None
+            except (OSError, ValueError, sqlite3.IntegrityError) as exc:
+                code = str(exc)
+                if code == "invalid_filename":
+                    raise HTTPException(400, detail={"code": code}) from None
+                if code == "not_found":
+                    raise HTTPException(404, detail={"code": code}) from None
+                if code not in {"revision_conflict", "scope_conflict", "needs_review",
+                                "operation_pending", "references_conflict"}:
+                    code = "content_unavailable"
+                raise HTTPException(409, detail={"code": code}) from None
+
     def scoped_media(work_id: str, member_id: str) -> tuple[str, str]:
         target = work_catalog.resolve_entry(db_path, work_id, member_id)
         if not target:
@@ -601,8 +621,11 @@ def create_app(
                 headers={"Content-Range": f"bytes */{total}"} if exc.status_code == 416 else None,
             ) from None
 
-        safe_name = quote(str(info["filename"]), safe="")
+        filename = str(info["filename"])
         inline = info["mime_type"] in asset_media.INLINE_TYPES
+        if (download or not inline) and "member_id" in request.path_params:
+            filename = work_catalog.member_filename(db_path, request.path_params["member_id"], info["entry_id"], filename)
+        safe_name = quote(filename, safe="")
         disposition = "attachment" if download or not inline else "inline"
         base_headers = {
             "Accept-Ranges": "bytes",

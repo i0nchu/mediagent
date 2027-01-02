@@ -68,6 +68,14 @@ class WorkQuery(BaseModel, extra="forbid", strict=True):
     limit: int = Field(default=48, ge=1, le=200)
 
 
+class MemberRename(BaseModel, extra="forbid", strict=True):
+    entry_id: str = Field(min_length=1, max_length=256)
+    expected_revision: int = Field(ge=1, le=2**63 - 1)
+    name: str = Field(min_length=1, max_length=240)
+    dry_run: bool = False
+    expected_references: int | None = Field(default=None, ge=1, le=2**63 - 1)
+
+
 class WorkTarget(BaseModel, extra="forbid", strict=True):
     work_id: str = Field(min_length=1, max_length=128)
     expected_revision: int = Field(ge=1, le=2**63 - 1)

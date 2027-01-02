@@ -16,7 +16,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from mediagent.core import assets, db, intake_jobs, works
+from mediagent.core import assets, db, intake_jobs, library_content, work_actions, works
+from mediagent.core.filesystem import lexical_path, require_safe_path
+from mediagent.core.storage import normalize_extension
 from mediagent.core.tag_values import canonicalize_tags, tag_key
 from mediagent.server import asset_media
 
@@ -47,11 +49,37 @@ def _tag_index(work: str, member: str) -> str:
     return "\n" + _fields(*_tags(work), *_tags(member)) + "\n"
 
 
+def member_filename(db_path: Path, member_id: str, entry_id: str, fallback: str) -> str:
+    # Different local imports of one Entry can have different visible suffixes.
+    # This is only the download label. The file is resolved independently.
+    with db.connect(db_path) as con:
+        if not db._table_exists(con, "work_cards"):
+            return fallback
+        row = con.execute("""
+            SELECT filename FROM work_cards WHERE member_id=? AND entry_id=? AND state='active'
+        """, (member_id, entry_id)).fetchone()
+    return row[0] if row else fallback
+
+
 def _filename(override: str | None, original: str | None, path: str | None, relative: str | None) -> str:
     name = asset_media._basename(override or original or path, relative)
     if not name or name in {".", ".."} or any(c in name for c in "/\\:?"):
         return ""
+    if override:
+        # A legacy display override is a bare title, also used by ComicInfo.
+        stored = Path(asset_media._basename(path, relative) or "")
+        if name == stored.stem:
+            return name + _visible_suffix(stored, original)
     return name
+
+
+def _visible_suffix(source: Path, original: str | None) -> str:
+    suffix = Path(original).suffix if original else ""
+    if original and not suffix:
+        return ""
+    if suffix and normalize_extension(suffix) == normalize_extension(source.suffix) != ".bin":
+        return suffix
+    return source.suffix
 
 
 def _create(con: sqlite3.Connection) -> None:
@@ -147,6 +175,122 @@ def resolve_entry(db_path: Path, work_id: str, member_id: str) -> tuple[str, str
                               AND f.file_health IN ('missing','corrupt','invalid','purged'))
         """, (work_id, member_id)).fetchone()
         return (row[0], row[1]) if row else None
+
+
+def _rename_scope(con: sqlite3.Connection, work_id: str, member_id: str, entry_id: str,
+                  expected_revision: int) -> tuple[Path, int]:
+    work_actions.guard_no_pending(con)
+    row = con.execute(f"""
+        SELECT w.review, w.revision, w.mode, w.removed_at, m.state, e.id, e.local_path,
+               r.asset_id, r.representation_role, a.media_type,
+               (e.state='active' AND r.active=1 AND a.state='active') AS available
+        FROM work_members m JOIN works w ON w.id=m.work_id
+        LEFT JOIN library_entries e ON e.id=({_ENTRY})
+        LEFT JOIN asset_representations r ON r.library_entry_id=e.id
+        LEFT JOIN assets a ON a.id=r.asset_id
+        WHERE w.id=? AND m.id=?
+    """, (work_id, member_id)).fetchone()
+    if not row or row["state"] != "active" or row["removed_at"]:
+        raise ValueError("not_found")
+    if row["id"] != entry_id:
+        raise ValueError("scope_conflict")
+    if row["revision"] != expected_revision:
+        raise ValueError("revision_conflict")
+    if not row["available"] or not row["local_path"] or con.execute("""
+        SELECT 1 FROM media_files WHERE library_entry_id=?
+        AND file_health IN ('missing','corrupt','invalid','purged') LIMIT 1
+    """, (entry_id,)).fetchone():
+        raise ValueError("content_unavailable")
+    if con.execute("""
+        SELECT 1 FROM work_pending WHERE asset_id=:asset
+        UNION ALL SELECT 1 FROM library_operations WHERE library_entry_id=:entry AND state='planned'
+        UNION ALL SELECT 1 FROM asset_operations WHERE asset_id=:asset
+            AND state IN ('planned','partial','cleanup_pending') LIMIT 1
+    """, {"asset": row["asset_id"], "entry": entry_id}).fetchone():
+        raise ValueError("operation_pending")
+    # Each surviving or restorable member counts once, regardless of source
+    # aliases or whether it shares the same work with another member.
+    references, review = con.execute("""
+        SELECT count(*), max(w.review)
+        FROM member_entries e JOIN work_members m ON m.id=e.member_id JOIN works w ON w.id=m.work_id
+        WHERE e.entry_id=? AND e.role!='retired' AND m.state!='purged'
+    """, (entry_id,)).fetchone()
+    if row["review"] or review:
+        raise ValueError("needs_review")
+    source = lexical_path(Path(row["local_path"]))
+    if row["media_type"] == "comic" or row["representation_role"] == "comic_archive":
+        if row["mode"] != "whole" or row["representation_role"] != "comic_archive" or source.suffix.lower() != ".cbz":
+            raise ValueError("scope_conflict")
+    return source, references
+
+
+def rename_member(db_path: Path, library_root: Path, work_id: str, member_id: str, *,
+                  entry_id: str, expected_revision: int, name: str, dry_run: bool,
+                  expected_references: int | None) -> dict[str, Any]:
+    """Rename the selected presentation with explicit consent for every shared use."""
+    refresh(db_path)
+    with db.connect(db_path) as con:
+        con.execute("BEGIN")
+        source, references = _rename_scope(con, work_id, member_id, entry_id, expected_revision)
+    if (not dry_run or expected_references is not None) and references != expected_references:
+        raise ValueError("references_conflict")
+    root = library_root.resolve()
+    require_safe_path(source, root, allow_missing=False)
+    if not source.is_file():
+        raise ValueError("content_unavailable")
+    stamp = work_actions._identity(source)
+    try:
+        suffix = _visible_suffix(source, member_filename(db_path, member_id, entry_id, source.name))
+        visible, title = library_content._renamed_filename(source.with_suffix(suffix), name)
+        filename, _ = library_content._renamed_filename(source, title + source.suffix)
+        if (visible != name or name != title + suffix or Path(name).suffix != suffix or name.startswith(".")
+                or re.search(r'[<>:"|?*\x7f-\x9f\u202a-\u202e\u2066-\u2069]', name)
+                or re.match(r"(?i)^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)", name)):
+            raise ValueError
+    except ValueError:
+        raise ValueError("invalid_filename") from None
+    target = source.with_name(filename)
+    require_safe_path(target, root, allow_missing=True)
+
+    def revalidate(connection):
+        actual, affected = _rename_scope(connection, work_id, member_id, entry_id, expected_revision)
+        if actual != source:
+            raise ValueError("revision_conflict")
+        if affected != references:
+            raise ValueError("references_conflict")
+        require_safe_path(source, root, allow_missing=False)
+        require_safe_path(target, root, allow_missing=True)
+        if stamp != work_actions._identity(source):
+            raise ValueError("content_unavailable")
+        if connection.execute(
+            "SELECT 1 FROM library_entries WHERE local_path=? AND id!=? LIMIT 1", (str(target), entry_id)
+        ).fetchone():
+            raise FileExistsError
+
+    if target.name != source.name and target.exists():
+        raise FileExistsError
+    result: dict[str, Any] = {"filename": visible, "references": references}
+    if dry_run:
+        with db.connect(db_path) as con:
+            revalidate(con)
+        return result
+    library_content.rename_entry(
+        db_path, entry_id=entry_id, name=filename, library_root=root, revalidate=revalidate,
+    )
+    refresh(db_path)
+    with db.connect(db_path) as con:
+        # Always include the current work. Bound the remaining updates to
+        # the size of a client window even for heavily reused files.
+        revisions = dict(con.execute("""
+            SELECT id, revision FROM works WHERE id=?
+            UNION ALL
+            SELECT DISTINCT w.id, w.revision FROM member_entries e
+            JOIN work_members m ON m.id=e.member_id JOIN works w ON w.id=m.work_id
+            WHERE e.entry_id=? AND e.role!='retired' AND m.state!='purged' AND w.id!=?
+            LIMIT 100
+        """, (work_id, entry_id, work_id)))
+        result.update(revision=revisions[work_id], revisions=revisions)
+    return result
 
 
 # The projection never sees file_key, local directories, download context or source URLs.
@@ -457,6 +601,18 @@ def _page(con, *, view, sort, limit, cursor, anchor_id, anchor_offset, params):
     if member_filter or params["asset"]:
         total = None if has_next or has_prev else len(rows)
     rendered = [_render(con, row, view, member_filter, source_filter, params) for row in rows]
+    # Count once per distinct visible Entry, including references that can still
+    # be restored. Drive indexed lookups from the bounded page, never the library.
+    if params["state"] == "active" and rendered:
+        visible = list({card["entry_id"] for card in rendered})
+        references = dict(con.execute("""
+            SELECT e.entry_id, COUNT(*) FROM json_each(?) keys
+            CROSS JOIN member_entries e ON e.entry_id=keys.value
+            CROSS JOIN work_members m ON m.id=e.member_id
+            WHERE e.role!='retired' AND m.state!='purged' GROUP BY e.entry_id
+        """, (json.dumps(visible),)))
+        for card in rendered:
+            card["references"] = references.get(card["entry_id"], 0)
     return {
         "assets": rendered, "count": len(rows), "total": total, "offset": offset,
         "unit": view, "total_known": total is not None, "facets": facets, "has_more": has_next,
