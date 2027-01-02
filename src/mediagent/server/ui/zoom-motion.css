@@ -12,10 +12,6 @@
   position:relative; display:flex; width:max-content; max-width:100%; margin:auto; padding:10px 12px 14px;
   overflow:auto hidden; scrollbar-width:none; overscroll-behavior-x:contain; gap:6px;
 }
-.preview:has(#reel:not([hidden])) {
-  display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto;
-}
-.preview:has(#reel:not([hidden])) :is(#prev,#next) { top:calc(50% - 34px) }
 #reel button {
   width:48px; height:44px; min-height:0; flex:none; border-radius:8px; padding:0; opacity:.64; color:#ddd;
   background:none;
@@ -39,13 +35,4 @@
 }
 @media (max-width:720px) {
   #reel { padding:6px 10px 10px; gap:6px }
-  .preview:has(#reel:not([hidden])) :is(#prev,#next) { top:calc(50% - 30px) }
-}
-@media (max-width:720px) and (max-height:640px) {
-  .preview:has(.playback-controls):has(#reel:not([hidden])) :is(#prev,#next) { top:calc(50% - 72px) }
-}
-@media (max-height:540px) {
-  #reel { display:none }
-  .preview:has(#reel:not([hidden])) :is(#prev,#next) { top:50% }
-  .preview:has(.playback-controls):has(#reel:not([hidden])) :is(#prev,#next) { top:calc(50% - 48px) }
 }

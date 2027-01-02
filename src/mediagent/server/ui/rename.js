@@ -12,8 +12,6 @@ function paintFilename() {
   filenameButton.setAttribute("aria-disabled",String(!editable));
   filenameButton.setAttribute("aria-label",(editable ? "重新命名 " : "檔案名稱 ")+item.filename);
   filenameButton.tabIndex = editable ? 0 : -1;
-  if (editable) filenameButton.dataset.tip = "點擊檔名重新命名";
-  else delete filenameButton.dataset.tip;
 }
 
 function cancelRename(focus = false) {

@@ -92,10 +92,11 @@ nav a[aria-current] svg { color:var(--ink) }
 #dot.ok { background:var(--green) }
 @media (min-width:901px) {
   .collapsed { --rail:76px }
+  .collapsed #rail { background:none; color:var(--muted) }
   .collapsed .brand-row { flex-direction:column; padding:20px 0 0; gap:12px }
   .collapsed :is(nav a,.utilities .icon,.service) { justify-content:center; padding-inline:0 }
-  .collapsed :is(.brand span,.utilities span,.utilities kbd) { display:none }
-  .collapsed nav span { position:absolute; clip-path:inset(50%); width:1px; overflow:hidden }
+  .collapsed :is(.brand span,.utilities button span,.utilities kbd) { display:none }
+  .collapsed :is(nav span,#worker) { position:absolute; clip-path:inset(50%); width:1px; overflow:hidden }
   .collapsed #pending { position:absolute; top:0; right:0; font-size:.6875rem; background:var(--panel); padding:0 4px; border-radius:6px }
 }
 main {
@@ -128,6 +129,7 @@ main {
 .toolbar:has(#tools[hidden]) { display:none }
 .tabs { min-width:0; gap:4px; overflow:auto; scrollbar-width:none; overscroll-behavior-inline:contain; padding:12px 0 }
 .tabs button { flex:none; color:var(--muted); gap:6px }
+#asset-type-seg button { min-width:44px; min-height:44px; padding-inline:10px }
 .tabs button:focus-visible,.segment button:focus-visible,nav a:focus-visible { outline-offset:-2px }
 .tabs button[aria-pressed=true] { background:var(--hover); color:var(--ink); font-weight:600 }
 #job-filters { grid-area:tools }
@@ -267,14 +269,9 @@ dialog form>.actions { justify-content:flex-end; flex-wrap:wrap }
 #player img,#player video { width:100%; height:100%; object-fit:contain }
 #player img { touch-action:pan-y pinch-zoom; background:center / contain no-repeat; color:transparent }
 #player .swipe-neighbor { position:absolute; inset:0; pointer-events:none }
-.preview:has(#zoom:not([hidden])) img { cursor:zoom-in }
+#asset-lightbox:has(#zoom:not([hidden])) #player:not(.zoomed) img { cursor:zoom-in }
 #player.zoomed { display:block; overflow:auto; overscroll-behavior:contain }
 #player.zoomed img { width:200%; height:200%; max-width:none; object-fit:contain; cursor:zoom-out; touch-action:auto }
-.preview > button { position:absolute; background:#11131aae; color:white; border-radius:50%; top:50%; translate:0 -50% }
-.preview > button:disabled { opacity:0; pointer-events:none }
-#prev { left:max(12px,env(safe-area-inset-left)) }
-#next { right:max(12px,env(safe-area-inset-right)) }
-#zoom { inset:max(12px,env(safe-area-inset-top)) auto auto max(12px,env(safe-area-inset-left)); translate:none }
 .details {
   min-width:0; overflow:auto; overscroll-behavior:contain; padding:0 24px 24px; overflow-wrap:anywhere;
   display:flex; flex-direction:column; gap:16px;
@@ -302,10 +299,10 @@ dialog form>.actions { justify-content:flex-end; flex-wrap:wrap }
 
 /* Interaction feedback is immediate on the keyboard and never depends on hover. */
 @media (hover:hover) and (pointer:fine) {
-  :is(button,.btn,nav a):not(:disabled,.primary,.switch,.open,.danger,.like,.picker,:where(#toast button),[aria-pressed=true],[aria-current]):hover { background:var(--hover); color:var(--ink) }
+  :is(button,.btn,nav a):not(:disabled,.primary,.switch,.open,.danger,.like,.picker,:where(#toast button,#details-name),[aria-pressed=true],[aria-current]):hover { background:var(--hover); color:var(--ink) }
   :is(button.primary:enabled,a.primary):hover { background-color:#153eda }
   .danger:enabled:hover { background:color-mix(in srgb,var(--red) 14%,var(--bad)) }
-  .preview > .icon:enabled:hover,#assets:not(.list) .like:hover { background:#111927dd; color:white }
+  #assets:not(.list) .like:hover { background:#111927dd; color:white }
   .list .open:hover { background:var(--field) }
   #toast button:hover { background:color-mix(in srgb,currentColor 14%,transparent) }
   #assets:not(.list) .tile:hover :is(.like,.caption) { opacity:1 }
@@ -448,8 +445,6 @@ body:not(.keyboard) :is(button:enabled,.btn,nav a):not(.open):active { transform
   .thumb em { left:6px; bottom:6px; font-size:.6875rem; padding:2px 4px }
   #notice { flex-wrap:wrap }
   .tabs button { padding-inline:10px }
-  #asset-type-seg svg { display:none }
-  #asset-type-seg button { font-size:.875rem; padding-inline:8px }
   #asset-lightbox[open] {
     width:100%; max-width:100%; height:100dvh; max-height:none; border-radius:0;
     grid-template-columns:100%; grid-template-rows:54% 46%;

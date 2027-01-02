@@ -33,20 +33,22 @@ Use a single server process per database.
   `Ctrl/Cmd + K` to focus search and `N` to add a download. Use **篩選**
   to change the source and sort order. **展映** highlights the first item
   in a collection. The toolbar also offers uniform grid, compact and list
-  views. Collapse the desktop sidebar for more space.
+  views. The desktop sidebar starts compact. Use the sidebar icon to
+  expand it. The browser remembers this layout choice.
   On phones, tap the magnifier to search and find the layouts under **篩選**.
   In sort, source and subscription menus, use the arrow keys to highlight
   an option, Enter to apply it, or Escape to close without changing the value.
   Switch between **作品** for posts and **項目** for individual results.
-- Open a work and swipe or press Left/Right to browse **within that work**.
-  Use **上一件作品** or **下一件作品** to switch works. **全部 … 項**
-  opens the grid. Use **回到預覽** to resume. The tab remembers up to
+- Open a work and click the left or right third of a photo, swipe, or press
+  Left/Right to browse **within that work**. Click the center to zoom.
+  Use the skip icons beside the work counter to switch works. The grid icon
+  opens all items. Use **回到預覽** to resume. The tab remembers up to
   32 positions in memory until reload or logout. Single items and comic
   chapters have no internal navigation. Opening an item from a results
   list follows that list instead. The strip reuses thumbnails without
   fetching adjacent originals. Press `Z` to zoom and `F` to toggle **收藏**.
   In **檔案資訊與操作**, choose **整件作品** to manage the whole post.
-  A work's tags apply to its items. A favorite item does not favorite its siblings.
+  Add a tag with **+** or Enter. A work's tags apply to its items. A favorite item does not favorite its siblings.
 - To rename a managed file, click its name in the info panel, type the new
   name and press Enter. The extension is fixed. Escape or leaving the field
   cancels the edit. For a shared file, the field shows how many items will

@@ -15,6 +15,7 @@ nav a[aria-current],nav a[aria-current] svg { color:var(--accent) }
 .tabs button { border-radius:24px }
 .tabs .active-mark { background:var(--field); box-shadow:inset 0 0 0 1px var(--line) }
 .tabs button[aria-pressed=true] svg { color:var(--accent) }
+#asset-type-seg button svg { width:19px; height:19px }
 #asset-type-seg [data-value=liked][aria-pressed=true] svg { color:var(--love) }
 #views [aria-pressed=true] svg,#layout [aria-pressed=true] svg { color:var(--accent) }
 #views .active-mark { background:var(--hover) }
@@ -36,7 +37,9 @@ nav a[aria-current] svg,.segment [aria-pressed=true] svg { fill:color-mix(in srg
   #asset-type-seg { gap:4px; padding:0 }
   .heading:has(#tools:not([hidden])) { padding-bottom:14px; margin-bottom:4px }
   #search { width:clamp(260px,25vw,390px) }
-  #asset-type-seg button { padding-inline:14px }
+  #new-job { width:var(--tap); padding:0; border-radius:50% }
+  #new-job span { display:none }
+  #new-job svg { width:21px; height:21px }
 }
 @media (max-width:900px) {
   nav a { border-radius:12px }
@@ -50,15 +53,17 @@ nav a[aria-current] svg,.segment [aria-pressed=true] svg { fill:color-mix(in srg
 #assets.mosaic .thumb { aspect-ratio:1.4 }
 #assets.mosaic .tile:first-child:has(.thumb img) { grid-column:span 2 }
 #assets.mosaic .tile:first-child:has(.thumb img) .caption {
-  opacity:1; padding:64px 24px 22px; gap:6px;
+  opacity:1; padding:52px 24px 20px; gap:6px;
   background:linear-gradient(transparent,#090a119c 68%,#090a11bd);
 }
 #assets.mosaic .tile:first-child:has(.thumb img) .name {
   font-size:clamp(1.25rem,1.7vw,1.875rem); font-weight:650; letter-spacing:-.025em;
 }
-#assets.mosaic .tile:first-child:has(.thumb img) .feature-info {
-  display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis;
-  color:#ffffffdc; font-size:.8125rem; font-weight:450; white-space:pre;
+@media (hover:hover) and (pointer:fine) {
+  #assets.mosaic .tile:first-child:has(.thumb img):is(:hover,:focus-within) .feature-info {
+    display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis;
+    color:#ffffffdc; font-size:.8125rem; font-weight:450; white-space:pre;
+  }
 }
 #assets.mosaic .tile:first-child:has(.thumb img) em { top:14px; left:14px; bottom:auto }
 #assets.mosaic .tile:first-child:has(.thumb img) .suffix { display:none }

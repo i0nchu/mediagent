@@ -34,6 +34,13 @@ async page => {
     });
     await ui.goto(page.url().split("#")[0] + "#library");
     await count(20);
+    await ui.waitForSelector("body.collapsed");
+    await click("#rail");
+    assert(await ui.locator("#rail").getAttribute("aria-pressed") === "false","Could not expand sidebar");
+    await ui.reload();
+    await count(20);
+    assert(await ui.locator("#rail").getAttribute("aria-pressed") === "false","Sidebar layout lost on reload");
+    await click("#rail");
     for (const width of [1440,901,768,390,320]) {
       await ui.setViewportSize({width,height:640});
       await ui.waitForSelector(width > 900 ? "#views" : "#find");

@@ -77,7 +77,7 @@ function workHeader() {
   const card = previewCard();
   const works = workView();
   $("#work-name").hidden = $("#work-position").hidden = $("#work-nav").hidden = !works;
-  $("#preview-back").lastChild.textContent = state.parent ? "項目" : labels[state.view];
+  $("#preview-back").setAttribute("aria-label","返回"+(state.parent ? "項目" : labels[state.view]));
   if (works) {
     $("#work-name").textContent = card.filename.replace(/\.[a-z0-9]{1,8}$/i,"");
     $("#work-position").textContent = "作品 "+(workOffset()+state.index+1)+(state.total == null ? "" : " / "+state.total);
@@ -87,7 +87,6 @@ function workHeader() {
   $("#show-members").hidden = !canExpand(card) || card.member_count <= 1;
   if (!$("#show-members").hidden) {
     $("#show-members").setAttribute("aria-label","查看全部 "+card.member_count+" 個項目");
-    $("#show-members").innerHTML = icon("grid")+"全部 "+Number(card.member_count).toLocaleString()+" 項";
   }
 }
 
@@ -105,9 +104,9 @@ function openPreview(index,direction = 0) {
   memberPage = {assets:[],index:0,offset:0};
   disposePlayer();
   $("#file-title").textContent = card.filename;
+  $("#position").classList.remove("visually-hidden");
   $("#position").textContent = "正在載入項目…";
-  $("#prev").disabled = $("#next").disabled = true;
-  for (const id of ["prev","next","info","love","zoom"]) $("#"+id).hidden = true;
+  for (const id of ["info","love","zoom"]) $("#"+id).hidden = true;
   const cover = $("#assets").children[index]?.querySelector(".thumb img");
   if (cover?.naturalWidth && !removed()) $("#player").append(cover.cloneNode());
   if (opening) {
@@ -193,12 +192,17 @@ function selectMember(index,direction) {
   memberPage.index = index;
   renderPreview(direction);
 }
+function canMoveItem(delta) {
+  if (!preview.open || preview.inert || inspectorOverlay() || memberRead || !previewItem()) return false;
+  if (workView() && !memberPage) return false;
+  if (previewRows()[previewIndex()+delta]) return true;
+  if (memberPage) return !!memberPage[delta < 0 ? "prev_cursor" : "next_cursor"];
+  if (previewItem().work_id) return !!cursorFor(delta);
+  return delta < 0 ? state.page > 0 : (state.page+1)*pageSize < state.total;
+}
 function moveItem(delta,slide) {
-  if (preview.inert || inspectorOverlay() || memberRead || !preview.open) return;
-  if (!memberPage) {
-    if (!workView()) return moveThroughLibrary(delta,slide);
-    return;
-  }
+  if (!canMoveItem(delta)) return;
+  if (!memberPage) return moveThroughLibrary(delta,slide);
   const i = memberPage.index+delta;
   const direction = slide ? delta : 0;
   if (memberPage.assets[i]) return selectMember(i,direction);
@@ -209,16 +213,13 @@ function paintPosition() {
   const position = (memberPage?.offset ?? (item.work_id ? workOffset() : state.page*pageSize))+i+1;
   const total = memberPage ? memberPage.total : state.total;
   const single = workView() && (!memberPage || total === 1);
-  const prev = memberPage ? memberPage.prev_cursor : item.work_id ? cursorFor(-1) : state.page;
-  const next = memberPage ? memberPage.next_cursor : item.work_id ? cursorFor(1) : position < total;
-  $("#position").textContent = single ? (item.media_type === "comic" ? "漫畫章節" : "單項作品")
-    : (item.work_id ? "項目 " : "")+position+(total == null ? "" : " / "+total);
-  $("#prev").disabled = single || (i === 0 && !prev);
-  $("#next").disabled = single || (i === previewRows().length-1 && !next);
-  $("#prev").hidden = $("#prev").disabled;
-  $("#next").hidden = $("#next").disabled;
+  const counter = $("#position");
+  counter.classList.toggle("visually-hidden",single);
+  const label = document.createElement("span");
+  label.className = "visually-hidden";
+  label.textContent = item.work_id ? "項目 " : "";
+  if (single) counter.textContent = item.media_type === "comic" ? "漫畫章節" : "單項作品";
+  else counter.replaceChildren(label,String(position)+(total == null ? "" : " / "+total));
 }
 $("#work-prev").onclick = event => run(() => moveThroughLibrary(-1,event.isTrusted));
 $("#work-next").onclick = event => run(() => moveThroughLibrary(1,event.isTrusted));
-$("#prev").onclick = event => run(() => moveItem(-1,event.isTrusted));
-$("#next").onclick = event => run(() => moveItem(1,event.isTrusted));

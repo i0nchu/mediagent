@@ -402,7 +402,7 @@ function renderPreview(direction = 0) {
 function renderDetails() {
   const a = previewItem(), target = actionItem();
   const unit = target.work_id ? scopeName(target) : "";
-  $("#details-scope").textContent = wholeScope ? "管理整件作品" : unit+"資訊";
+  $("#details-scope").textContent = wholeScope ? "作品資訊" : unit+"資訊";
   $("#scope-picker").hidden = !memberPage || a.review || requiresWorkRestore(a);
   $("#scope-work").setAttribute("aria-pressed",String(wholeScope));
   $("#scope-item").setAttribute("aria-pressed",String(!wholeScope));
@@ -436,13 +436,15 @@ function paintTags(a) {
   $("#work-love").hidden = !wholeScope || removed() || !!a.review;
   $("#work-love").setAttribute("aria-pressed",String(liked(a)));
   $("#work-love").lastChild.textContent = liked(a) ? "已收藏作品" : "收藏作品";
-  $(".details h3").textContent = scope + "標籤";
+  $(".details h3").textContent = "標籤";
+  $("#tags").setAttribute("aria-label",scope+"標籤");
   const visible = t => t !== favorite && !/^(source|type):/i.test(t);
   const own = a.tags.filter(visible).map(t => removed() || a.review ? `<span class="pill">${esc(t)}</span>` :
     `<button data-tag="${esc(t)}" aria-label="移除標籤 ${esc(t)}">${esc(t)} ${icon("close")}</button>`).join("");
   const inherited = (a.inherited_tags || []).filter(visible)
-    .map(t => `<span class="pill inherited">作品 · ${esc(t)}</span>`).join("");
-  $("#tags").innerHTML = own+inherited || "<small>尚無標籤</small>";
+    .map(t => `<span class="pill inherited" data-tip="來自作品">${icon("stack")}<span class="visually-hidden">作品標籤 </span>${esc(t)}</span>`).join("");
+  $("#tags").innerHTML = own+inherited;
+  $("#tags").hidden = $(".details h3").hidden = !own && !inherited;
 }
 function assignTags(id,tags) {
   state.items.forEach((item,index) => {
@@ -496,6 +498,7 @@ function zoom(on) {
   $("#zoom").setAttribute("aria-label",on ? "符合視窗" : "放大圖片");
   $("#zoom").innerHTML = icon(on ? "zoomOut" : "zoom");
   const el = $("#player");
+  if (el.firstElementChild) el.firstElementChild.style.cursor = "";
   el.scrollTo(on ? (el.scrollWidth - el.clientWidth) / 2 : 0, on ? (el.scrollHeight - el.clientHeight) / 2 : 0);
 }
 $("#zoom").onclick = () => zoom(!$("#player").classList.contains("zoomed"));
@@ -529,11 +532,28 @@ function settleSlide(x,velocity,width) {
   }
   step(start);
 }
+// The image is object-fit:contain. Measure its painted width so a portrait
+// keeps three usable zones even when the stage is much wider than the photo.
+function imageSide(event) {
+  const image = event.target;
+  if (stage.classList.contains("zoomed")) return 0;
+  const width = image.naturalWidth ? Math.min(image.clientWidth,image.clientHeight * image.naturalWidth / image.naturalHeight)
+    : image.clientWidth;
+  const x = event.offsetX - image.clientWidth / 2;
+  return Math.abs(x) > width / 6 ? Math.sign(x) : 0;
+}
+function tapImage(e) {
+  if (!e.target.matches("img") || !previewItem() || memberRead) return;
+  const side = imageSide(e);
+  if (side) return run(() => moveItem(side,true));
+  if (!$("#zoom").hidden) zoom(!stage.classList.contains("zoomed"));
+}
+let tapped = false;
 stage.onclick = e => {
-  if (!didDrag && e.target.matches("img") && !$("#zoom").hidden) $("#zoom").click();
+  if (!didDrag && !tapped) tapImage(e);
 };
 stage.onpointerdown = e => {
-  didDrag = false;
+  tapped = didDrag = false;
   if (!e.isPrimary) { clearSwipe(); didDrag = true; return; }
   if (e.pointerType === "mouse" || stage.classList.contains("zoomed") || !previewItem() ||
       e.target.closest(".playback-controls,button") || document.fullscreenElement || document.pictureInPictureElement) return;
@@ -545,6 +565,12 @@ stage.onpointerdown = e => {
     x:e.clientX, time:e.timeStamp, velocity:0};
 };
 stage.onpointermove = e => {
+  if (e.pointerType === "mouse" && e.target.matches("img")) {
+    const side = imageSide(e);
+    const cursor = !side ? "" : !canMoveItem(side) ? "default" : side < 0 ? "w-resize" : "e-resize";
+    if (e.target.style.cursor !== cursor) e.target.style.cursor = cursor;
+    return;
+  }
   if (drag?.id !== e.pointerId) return;
   const dx = e.clientX - drag.start, dy = e.clientY - drag.top;
   if (!didDrag && Math.max(Math.abs(dx),Math.abs(dy)) < 10) return;
@@ -570,7 +596,7 @@ stage.onpointermove = e => {
       stage.append(neighbor);
     }
   }
-  const edge = $(x < 0 ? "#next" : "#prev").disabled;
+  const edge = !canMoveItem(side);
   positionSlide(edge ? x * width * .55 / (width + .55 * Math.abs(x)) : x,width);
 };
 stage.onpointercancel = stage.onlostpointercapture = e => {
@@ -584,17 +610,24 @@ stage.onpointerup = e => {
   const velocity = e.timeStamp - time < 50 ? drag.velocity : 0;
   drag = null;
   const delta = e.clientX - start;
+  // Mobile browsers can suppress the synthetic click immediately after a swipe.
+  // Handle the finger release once, leaving drag, pinch and playback to their owners.
+  if (!didDrag && !plain && e.pointerType === "touch" && dialog() === preview && Math.abs(delta) < 10) {
+    tapped = true;
+    clearSwipe();
+    return tapImage(e);
+  }
   const step = delta < 0 ? 1 : -1;
-  const target = $(step > 0 ? "#next" : "#prev");
+  const blocked = !canMoveItem(step);
   // A quick flick can advance with less travel, a reversal can cancel a long drag.
   const projected = delta + velocity * .99 / (1 - .99);
-  if (!didDrag || dialog() !== preview || target.disabled || -step * projected < Math.min(96,width / 4)) {
-    settleSlide(swipeX,target.disabled ? 0 : velocity,width);
+  if (!didDrag || dialog() !== preview || blocked || -step * projected < Math.min(96,width / 4)) {
+    settleSlide(swipeX,blocked ? 0 : velocity,width);
     return;
   }
-  if (plain) return target.click();
   const previous = stage.firstElementChild;
-  target.click();
+  run(() => moveItem(step,false));
+  if (plain) return;
   if (previous === stage.firstElementChild) return settleSlide(swipeX,0,width);
   if (lessMotion.matches || !stage.firstElementChild?.matches("img")) return;
   neighbor = previous;

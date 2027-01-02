@@ -54,13 +54,13 @@
       <button class="secondary" data-open="subscribe" data-icon="plus" id="new-sub" aria-label="新增訂閱" hidden><span>新增訂閱</span></button>
       <div class="toolbar">
         <div id="asset-type-seg" class="tabs" role="group" aria-label="媒體類型">
-          <button data-value="" data-icon="photos" aria-pressed="true">全部</button>
-          <button data-value="liked" data-icon="heart">收藏</button>
-          <button data-value="image" data-icon="image">圖片</button>
-          <button data-value="video" data-icon="video">影片</button>
-          <button data-value="comic" data-icon="comic">漫畫</button>
-          <button data-value="audio" data-icon="audio">音訊</button>
-          <button data-value="other" data-icon="other">其他</button>
+          <button data-value="" aria-pressed="true">全部</button>
+          <button data-value="liked" data-icon="heart" aria-label="收藏" data-tip="收藏"></button>
+          <button data-value="image" data-icon="image" aria-label="圖片" data-tip="圖片"></button>
+          <button data-value="video" data-icon="video" aria-label="影片" data-tip="影片"></button>
+          <button data-value="comic" data-icon="comic" aria-label="漫畫" data-tip="漫畫"></button>
+          <button data-value="audio" data-icon="audio" aria-label="音訊" data-tip="音訊"></button>
+          <button data-value="other" data-icon="other" aria-label="其他" data-tip="其他"></button>
         </div>
         <div id="tools" class="actions">
           <button class="icon" data-icon="search" id="find" aria-label="搜尋" aria-expanded="false" aria-controls="search"></button>
@@ -176,19 +176,17 @@
   </dialog>
   <dialog id="asset-lightbox" aria-labelledby="file-title">
     <div class="preview-header">
-      <button id="preview-back" data-close data-icon="back" data-tip="返回 (Esc)" autofocus>媒體庫</button>
+      <button id="preview-back" class="icon" data-close data-icon="back" aria-label="返回媒體庫" data-tip="返回 (Esc)" autofocus></button>
       <h2 id="work-name" hidden></h2>
-      <small id="work-position" hidden></small>
     </div>
     <div id="work-nav" role="group" aria-label="切換作品" hidden>
-      <button id="work-prev" data-icon="left">上一件作品</button>
-      <button id="work-next" data-icon="right">下一件作品</button>
+      <button id="work-prev" class="icon" data-icon="previousWork" aria-label="上一件作品"></button>
+      <small id="work-position"></small>
+      <button id="work-next" class="icon" data-icon="nextWork" aria-label="下一件作品"></button>
     </div>
     <div class="preview">
-      <div id="player"></div>
-      <button id="zoom" class="icon" data-icon="zoom" aria-label="放大圖片" data-tip="切換縮放 (Z)" aria-pressed="false"></button>
-      <button id="prev" data-tip="上一個項目 (←)" class="icon" data-icon="left" aria-label="上一個項目"></button>
-      <button id="next" data-tip="下一個項目 (→)" class="icon" data-icon="right" aria-label="下一個項目"></button>
+      <div id="player" role="group" aria-label="媒體預覽" aria-describedby="browse-help"></div>
+      <span class="visually-hidden" id="browse-help">點圖片左側或右側、滑動或按左右方向鍵切換項目。點圖片中央縮放。</span>
     </div>
     <div class="preview-footer">
       <div class="preview-bar">
@@ -198,7 +196,8 @@
         </div>
         <div id="reel" role="group" aria-label="項目預覽" hidden></div>
         <div class="preview-actions">
-          <button id="show-members" hidden aria-label="查看作品項目"></button>
+          <button id="show-members" class="icon" data-icon="grid" hidden aria-label="查看作品項目"></button>
+          <button id="zoom" class="icon" data-icon="zoom" aria-label="放大圖片" data-tip="切換縮放 (Z)" aria-pressed="false"></button>
           <button class="icon" id="love" data-icon="heart" data-tip="收藏 (F)" aria-label="收藏"></button>
           <button class="icon" id="info" data-icon="info" aria-label="檔案資訊與操作" data-tip="檔案資訊與操作" aria-controls="preview-details" aria-expanded="false"></button>
         </div>
@@ -217,12 +216,12 @@
       </form>
       <div id="metadata"></div>
       <div id="scope-picker" role="group" aria-label="操作範圍" hidden>
-        <button id="scope-item" aria-pressed="true">這個項目</button>
+        <button id="scope-item" aria-pressed="true">項目</button>
         <button id="scope-work" aria-pressed="false">整件作品</button>
       </div>
       <button id="work-love" data-icon="heart" aria-pressed="false" hidden>收藏作品</button>
-      <h3>標籤</h3><div id="tags"></div>
-      <form id="tag-form" autocomplete="off"><input aria-label="新增標籤" maxlength="80" required placeholder="新增標籤"><button>加入</button></form>
+      <h3>標籤</h3><div id="tags" role="group"></div>
+      <form id="tag-form" autocomplete="off"><input aria-label="新增標籤" maxlength="80" required placeholder="新增標籤"><button type="submit" class="icon" data-icon="plus" aria-label="加入標籤"></button></form>
       <div id="file-actions" class="actions"></div>
     </aside>
   </dialog>

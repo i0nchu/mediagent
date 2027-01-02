@@ -14,8 +14,6 @@
 #work-label { margin:0; font-size:1.125rem; overflow-wrap:anywhere }
 #resume-preview { flex:none; padding-inline:10px; color:var(--accent); gap:6px }
 #library:has(#batch:not([hidden])) #resume-preview { display:none }
-#show-members { justify-content:flex-start; background:var(--field); color:var(--accent) }
-#show-members svg:last-child { margin-left:auto }
 #tags .inherited { background:none; border:1px solid var(--line); color:var(--muted) }
 #earlier { margin:0 auto 12px; padding-inline:16px }
 #assets { overflow-anchor:none }

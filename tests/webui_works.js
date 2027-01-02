@@ -2,7 +2,7 @@ async page => {
   // playwright-cli run-code --filename=tests/webui_works.js with the WebUI open.
   // Only the HTML comes from the server. Intercept every read, image and mutation.
   const context = await page.context().browser().newContext({
-    viewport:{width:1366,height:860},reducedMotion:"reduce",serviceWorkers:"block",hasTouch:true,
+    viewport:{width:1366,height:860},reducedMotion:"reduce",serviceWorkers:"block",
   });
   const ui = await context.newPage();
   ui.setDefaultTimeout(5000);
@@ -17,7 +17,17 @@ async page => {
   const back = () => ui.keyboard.press("Escape");
   const previewing = title => ui.waitForFunction(s => document.querySelector("#asset-lightbox").open &&
     document.querySelector("#file-title").textContent === s,title);
-  const absent = async selector => await ui.locator(selector).isHidden() || await ui.locator(selector).isDisabled();
+  // Click fractions of the rendered photo, including portrait photos on a wide stage.
+  const photo = async fraction => {
+    const image = ui.locator("#player img");
+    const point = await image.evaluate(async (img,x) => {
+      await img.decode();
+      const frame = img.parentElement.getBoundingClientRect();
+      const width = Math.min(frame.width,frame.height*img.naturalWidth/img.naturalHeight);
+      return [frame.left+frame.width/2+(x-.5)*width,frame.top+frame.height/2];
+    },fraction);
+    await ui.mouse.click(...point);
+  };
   const closePreview = async () => {
     await click("#preview-back");
     await ui.waitForSelector("#asset-lightbox",{state:"hidden"});
@@ -69,6 +79,16 @@ async page => {
     await click(open("w6"));
     await previewing("作品 6 · 0.png");
     await click("#info");
+    const name = ui.locator("#details-name");
+    const appearance = () => name.evaluate(button => {
+      const style = getComputedStyle(button);
+      return [style.color,style.backgroundColor,style.textDecorationLine,style.boxShadow].join();
+    });
+    const idle = await appearance();
+    await name.hover();
+    assert(await appearance() === idle && await name.evaluate(button =>
+      !button.matches("[title],[data-tip]") && hintTarget !== button),
+      "Hover changed the filename or scheduled a tooltip");
     await start("取消");
     await back();
     await wait("#details-name");
@@ -90,7 +110,7 @@ async page => {
       renames[0].expected_references === 1 && renames.every(r => r.name === "夏日.傍晚.png" &&
         r.expected_revision === 7 && r.entry_id === "e6-0"),"Incorrect single-file rename");
     await click("#details-close");
-    await click("#next");
+    await photo(.75);
     await previewing("作品 6 · 1.png");
     await click("#info");
     await start("同一份檔案");
@@ -111,8 +131,9 @@ async page => {
       if (path === "status") return ok({worker_running:true,revision:"test",jobs:{pending:0,running:0},works_enabled:true});
       if (["full.svg","t.svg"].includes(path)) {
         if (path === "full.svg") images.push(request.url());
+        const width = new URL(request.url()).searchParams.get("id") === "m1" ? 40 : 100;
         return route.fulfill({contentType:"image/svg+xml",
-          body:'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect width="100" height="60" fill="#425da0"/></svg>'});
+          body:`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="60"><rect width="100" height="60" fill="#425da0"/></svg>`});
       }
       const body = request.postDataJSON();
       if (/^works\/w6\/members\/m6-[01]\/rename$/.test(path) && request.method() === "POST") {
@@ -189,15 +210,32 @@ async page => {
     await previewing("項目 0.png");
     await wait("#reel [aria-current]");
     assert(previews[0]?.work_id === "w0" && previews[0].view === "members","Missing member query");
-    assert(await ui.locator("#reel button").count() === 3 && await absent("#prev"),"Reel leaked other works");
+    assert(await ui.locator("#reel button").count() === 3,"Reel leaked other works");
     assert(await ui.locator(".details").isHidden(),"Details should start collapsed");
     assert((await ui.locator("#work-position").textContent()).includes("1 / 200"),"Work position missing");
     assert(!images.some(url => url.includes("id=m")),"Adjacent originals prefetched");
-    await click("#next");
+    await photo(.25);
+    await previewing("項目 0.png");
+    await photo(.75);
+    await previewing("項目 1.png");
+    assert(!await ui.locator("#prev:visible,#next:visible").count(),"Navigation arrows cover the image");
+    await photo(.5);
+    await wait("#player.zoomed");
+    await photo(.75);
+    await previewing("項目 1.png");
+    if (await ui.locator("#player.zoomed").count()) await click("#zoom");
+    await photo(.30);
+    await previewing("項目 0.png");
+    await ui.keyboard.press("ArrowRight");
+    await previewing("項目 1.png");
+    await photo(.70);
+    await previewing("項目 2.png");
+    await photo(.75);
+    await previewing("項目 2.png");
+    await ui.keyboard.press("ArrowLeft");
     await previewing("項目 1.png");
     await ui.keyboard.press("ArrowRight");
     await previewing("項目 2.png");
-    assert(await absent("#next"),"Last member offered an implicit jump to the next work");
     await ui.keyboard.press("ArrowRight");
     await previewing("項目 2.png");
     assert((await ui.locator("#position").textContent()).includes("3 / 3"),"Missing member position");
@@ -223,8 +261,9 @@ async page => {
     await wait("#info:focus");
     await click("#work-next");
     await previewing("作品 1.png");
-    assert(await absent("#prev") && await absent("#next") && await ui.locator("#reel").isHidden(),
-      "Comic exposed internal navigation");
+    assert(await ui.locator("#reel").isHidden(),"Comic exposed internal navigation");
+    await photo(.75);
+    await previewing("作品 1.png");
     assert(!previews.some(p => p.work_id === "w1"),"Comic requested internal pages");
     await click("#work-prev");
     await previewing("項目 2.png");
@@ -235,6 +274,7 @@ async page => {
     if (context.browser().browserType().name() === "chromium") {
       await ui.setViewportSize({width:390,height:844});
       const session = await context.newCDPSession(ui);
+      await session.send("Emulation.setTouchEmulationEnabled",{enabled:true});
       const box = await ui.locator("#player img").boundingBox();
       const touch = (type,x) => session.send("Input.dispatchTouchEvent",{type,
         touchPoints:x == null ? [] : [{x:box.x+box.width*x,y:box.y+box.height/2}]});
@@ -242,6 +282,10 @@ async page => {
       for (const x of [.7,.6,.5,.4,.3,.2]) await touch("touchMove",x);
       await touch("touchEnd");
       await previewing("項目 1.png");
+      await touch("touchStart",.8);
+      await touch("touchEnd");
+      await previewing("項目 2.png");
+      await session.send("Emulation.setTouchEmulationEnabled",{enabled:false});
       await session.detach();
       await ui.setViewportSize({width:1366,height:860});
     }
@@ -310,8 +354,9 @@ async page => {
     await wait(open("w3"));
     await click(open("w3"));
     await previewing("作品 3 · 0.png");
-    assert(await absent("#prev") && await absent("#next") && await ui.locator("#reel").isHidden(),
-      "Single remaining member exposed phantom siblings");
+    assert(await ui.locator("#reel").isHidden(),"Single remaining member exposed phantom siblings");
+    await photo(.75);
+    await previewing("作品 3 · 0.png");
     await click("#love");
     await ui.waitForFunction(() => !editing.size);
     assert(writes.at(-1).targets[0].member_ids.join() === "m3-0","Single remaining member became a whole work");
@@ -321,6 +366,13 @@ async page => {
     await wait('#tags [data-tag="單張"]');
     assert(writes.at(-1).targets[0].member_ids.join() === "m3-0" && !works[3].tags.includes("單張"),
       "Member tag was applied to the work");
+    await ui.locator("#tag-form input").fill("山景");
+    const plus = ui.locator("#tag-form").getByRole("button",{name:/(加入|新增)標籤/});
+    assert(await plus.locator("svg").isVisible() && !(await plus.innerText()).trim(),"Missing icon-only add-tag button");
+    await plus.click();
+    await wait('#tags [data-tag="山景"]');
+    assert(writes.at(-1).targets[0].member_ids.join() === "m3-0" && !works[3].tags.includes("山景"),
+      "Tag button escaped the selected item");
     await closePreview();
 
     // A request from a closed lightbox must not retarget a newer preview.
@@ -354,10 +406,10 @@ async page => {
     assert(limit <= 48,"Unbounded member request");
     await ui.locator("#reel button").last().click();
     await previewing("作品 5 · "+(limit-1)+".png");
-    await click("#next");
+    await photo(.75);
     await previewing("作品 5 · "+limit+".png");
     assert(previews.some(p => p.work_id === "w5" && p.cursor),"No scoped cursor on next item");
-    await click("#prev");
+    await photo(.25);
     await previewing("作品 5 · "+(limit-1)+".png");
     await closePreview();
     await ui.waitForFunction(() => !pendingRead);
@@ -443,6 +495,6 @@ async page => {
       !await ui.locator("#rename-stem").inputValue() && !await ui.evaluate(() => visitPositions.size),
       "Logout retained filename or reading history");
     assert(!errors.length,errors.join("\n"));
-    return "Work navigation, scoped favorites, shared removal, cursor window and inline rename passed";
+    return "Photo taps, swipes, scoped actions, cursor window and inline rename passed";
   } finally { await context.close(); }
 }

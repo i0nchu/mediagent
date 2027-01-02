@@ -7,6 +7,8 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => (
 ));
 const paths = {
   back:"M20 12H4m7-7-7 7 7 7",
+  previousWork:"M5 5v14M18 5l-7 7 7 7",
+  nextWork:"M19 5v14M6 5l7 7-7 7",
   info:"M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0ZM12 16.5v-5m0-4v.1",
   stack:"M9 3h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 8v10a3 3 0 0 0 3 3h10",
   eye:"M2 12c4-9 16-9 20 0-4 9-16 9-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
@@ -201,7 +203,6 @@ function lock() {
   visitPositions.clear();
   $("#resume-preview").hidden = true;
   filenameButton.removeAttribute("aria-label");
-  delete filenameButton.dataset.tip;
   $("#show-members").removeAttribute("aria-label");
   maskToken();
   state.authenticated = false;
@@ -219,7 +220,7 @@ function lock() {
   state.version = null;
   $("#rows").lastHTML = "";
   $("#filters").hidePopover?.();
-  for (const name of ["assets","rows","metadata","storage","tags","choices","player","total","filter-note","file-title","file-actions","confirm-title","confirm p","toast","notice","asset-platform-filter","source","pages","pending","position","job-filters","work-label","show-members","details-name","details-scope","work-name","work-position"]) {
+  for (const name of ["assets","rows","metadata","storage","tags","choices","player","total","filter-note","file-title","file-actions","confirm-title","confirm p","toast","notice","asset-platform-filter","source","pages","pending","position","job-filters","work-label","details-name","details-scope","work-name","work-position"]) {
     $("#" + name).replaceChildren();
   }
   dismissToast();
@@ -347,11 +348,17 @@ function arrangeHeader() {
 }
 narrow.addEventListener("change",arrangeHeader);
 arrangeHeader();
-$("#rail").onclick = () => {
-  const before = galleryPositions();
-  const collapsed = document.body.classList.toggle("collapsed");
+function setRail(collapsed) {
+  document.body.classList.toggle("collapsed",collapsed);
   $("#rail").setAttribute("aria-pressed",String(collapsed));
   $("#rail").dataset.tip = collapsed ? "展開側欄" : "精簡側欄";
+}
+setRail(preference("rail") !== "expanded");
+$("#rail").onclick = () => {
+  const before = galleryPositions();
+  const collapsed = !document.body.classList.contains("collapsed");
+  setRail(collapsed);
+  preference("rail",collapsed ? "compact" : "expanded");
   settleGallery(before);
 };
 for (const link of $$("nav a")) link.dataset.tip = link.querySelector("span").textContent;
@@ -449,7 +456,9 @@ document.addEventListener("keydown", event => {
   if (dialog() !== preview || event.target.closest("video,audio") || preview.inert) return;
   if (inspectorOverlay()) return;
   if (key === "z" && !$("#zoom").hidden) $("#zoom").click();
-  if (key === "arrowright") $("#next").click();
-  if (key === "arrowleft") $("#prev").click();
+  if (key === "arrowright" || key === "arrowleft") {
+    event.preventDefault();
+    run(() => moveItem(key === "arrowright" ? 1 : -1,false));
+  }
   if (key === "f" && !removed() && !$("#love").hidden && !event.repeat) $("#love").click();
 });
