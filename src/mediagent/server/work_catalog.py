@@ -313,7 +313,7 @@ def _render(con, row, view, member_filter, source_filter, params):
     viewing_work = view == "works"
     if not viewing_work or not row["member_count"]:
         cover = con.execute("""
-            SELECT member_count,has_favorites FROM work_cards
+            SELECT member_id,member_count,has_favorites FROM work_cards
             WHERE work_id=? AND state=? AND member_count>0
         """, (work_id, row["state"])).fetchone()
     else:
@@ -350,6 +350,7 @@ def _render(con, row, view, member_filter, source_filter, params):
     return {
         "item_key": work_id if viewing_work else member,
         "work_id": work_id, "member_id": None if viewing_work else member,
+        "cover_member_id": cover["member_id"],
         "mode": row["mode"], "revision": row["revision"], "review": bool(row["review"]),
         "work_removed": row["removed_at"] is not None,
         "member_count": count, "matched_count": matched, "has_favorites": bool(cover["has_favorites"]),
@@ -379,7 +380,7 @@ def _page(con, *, view, sort, limit, cursor, anchor_id, anchor_offset, params):
     date = "work_date" if viewing_work else "created_at"
     column = {"name": "sort_name", "size": "size_bytes", "largest": "size_bytes"}.get(sort, date)
     descending = sort in {"newest", "size", "largest"}
-    if params["work"] and sort == "newest":
+    if params["work"] and sort in {"newest", "position"}:
         column, descending = "position", False
     if backward:
         descending = not descending
@@ -415,9 +416,17 @@ def _page(con, *, view, sort, limit, cursor, anchor_id, anchor_offset, params):
         """, dict(params, anchor=anchor_id)).fetchone()
         if not anchor:
             raise ValueError("stale_cursor")
+        params.update(mark=anchor[0], anchor=anchor_id)
+        if sort == "position" and not cursor:
+            # A remembered member may have a new rank after earlier siblings
+            # were removed. Count the matching prefix once on explicit seek.
+            # Subsequent pages carry this rank in their signed cursors.
+            offset = con.execute(f"""
+                SELECT count(*) FROM work_cards x
+                WHERE {" AND ".join(constraints)} AND x.position<:mark
+            """, params).fetchone()[0]
         operator = ("<" if descending else ">") + ("" if cursor else "=")
         constraints.append(f"(x.{column},x.{item_key}) {operator} (:mark,:anchor)")
-        params.update(mark=anchor[0], anchor=anchor_id)
     rows = con.execute(f"""
         SELECT x.*, w.mode, w.revision, w.review, w.removed_at, w.tags_json AS work_tags, m.tags_json AS local_tags
         FROM work_cards x JOIN works w ON w.id=x.work_id JOIN work_members m ON m.id=x.member_id
@@ -460,9 +469,10 @@ def query_works(db_path: Path, *, view: str = "works", work_id: str | None = Non
                 asset_id: str | None = None, query: str = "", tag: str = "", media_type: str = "",
                 platform: str = "", state: str = "active", sort: str = "newest", cursor: str | None = None,
                 limit: int = 48, anchor_id: str | None = None, anchor_offset: int = 0) -> dict[str, Any]:
-    """Read a stable, bounded snapshot. No OFFSET scans or exact unbounded filter counts."""
+    """Read a stable snapshot with keyset paging and optional within-work position seeking."""
     if (view not in {"works", "members"} or (work_id and view != "members")
-            or sort not in {"newest", "oldest", "size", "largest", "name"}
+            or sort not in {"newest", "oldest", "size", "largest", "name", "position"}
+            or (sort == "position" and not work_id)
             or state not in {"active", "removed"} or not 1 <= limit <= 200
             or (cursor and anchor_id) or anchor_offset < 0):
         raise ValueError("invalid_query")

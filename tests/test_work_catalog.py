@@ -111,10 +111,60 @@ class WorkCatalogTests(unittest.TestCase):
         self.assertEqual(favorites[0]["inherited_tags"], [])
         self.assertEqual(self.page(tag="收藏")["count"], 1)
 
+    def test_position_seek_uses_visible_rank_and_pages_in_original_order(self):
+        work = self.group()
+        query = dict(view="members", work_id=work["work_id"], sort="position", limit=1)
+        original = self.page(view="members", work_id=work["work_id"])["assets"]
+        ids = [item["member_id"] for item in original]
+        self.assertEqual(work["cover_member_id"], ids[0])
+        with db.connect(self.path) as con:
+            con.executemany("UPDATE work_members SET position=?,created_at=? WHERE id=?",
+                            [(10, "2026-03", ids[0]), (25, "2026-02", ids[1]), (70, "2026-01", ids[2])])
+            # Availability changes the representative, not the sequence.
+            con.execute("UPDATE media_files SET file_health='missing' WHERE library_entry_id='entry_000001'")
+        cover = self.page(asset_id="asset_000001")["assets"][0]
+        self.assertEqual(cover["cover_member_id"], ids[1])
+        self.assertIsNone(cover["member_id"])
+        middle = self.page(**query, anchor_id=cover["cover_member_id"])
+        self.assertEqual((middle["offset"], middle["total"]), (1, 3))
+        self.assertEqual(middle["assets"][0]["member_id"], ids[1])
+        before = self.page(**query, cursor=middle["prev_cursor"])
+        after = self.page(**query, cursor=middle["next_cursor"])
+        self.assertEqual((before["offset"], before["assets"][0]["member_id"]), (0, ids[0]))
+        self.assertEqual((after["offset"], after["assets"][0]["member_id"]), (2, ids[2]))
+        self.assertIsNone(before["prev_cursor"])
+        self.assertIsNone(after["next_cursor"])
+        self.assertEqual(self.page(**query, cursor=after["prev_cursor"]), middle)
+        filtered = self.page(**query, media_type="image", anchor_id=ids[2])
+        self.assertEqual(filtered["offset"], 1)
+        with self.assertRaisesRegex(ValueError, "stale_cursor"):
+            self.page(**query, media_type="image", anchor_id=ids[1])
+        with db.connect(self.path) as con:
+            con.execute("UPDATE work_members SET state='removed', detached=1 WHERE id=?", (ids[0],))
+        resumed = self.page(**query, anchor_id=ids[1], anchor_offset=1)
+        self.assertEqual((resumed["offset"], resumed["total"]), (0, 2))
+        self.assertIsNone(resumed["prev_cursor"])
+        with self.assertRaisesRegex(ValueError, "stale_cursor"):
+            self.page(**query, anchor_id=ids[0])
+        with self.assertRaisesRegex(ValueError, "stale_cursor"):
+            self.page(**query, cursor=middle["next_cursor"])
+
+    def test_position_sort_requires_a_single_work_and_rejects_foreign_anchors(self):
+        first, second = self.page(limit=2)["assets"]
+        for scope in ({}, {"view": "members"}, {"work_id": first["work_id"]}):
+            with self.subTest(scope=scope), self.assertRaisesRegex(ValueError, "invalid_query"):
+                self.page(sort="position", **scope)
+        with self.assertRaisesRegex(ValueError, "stale_cursor"):
+            self.page(view="members", work_id=first["work_id"], sort="position", anchor_id=second["cover_member_id"])
+
     def test_comic_always_one_item_and_only_the_archive_is_exposed(self):
         work = self.group(comic=True)
         rows = self.page(view="members", work_id=work["work_id"])
         self.assertEqual(rows["total"], 1)
+        self.assertEqual(rows, self.page(view="members", work_id=work["work_id"],
+                                         sort="position", anchor_id=work["cover_member_id"]))
+        self.assertIsNone(rows["prev_cursor"])
+        self.assertIsNone(rows["next_cursor"])
         item = rows["assets"][0]
         self.assertEqual(item["mode"], "whole")
         self.assertEqual(item["entry_id"], "entry_000003")
