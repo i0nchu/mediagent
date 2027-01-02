@@ -161,6 +161,42 @@ as llama.cpp, set `MEDIAGENT_LLM_PROVIDER=openai_compatible` and configure
 `MEDIAGENT_OPENAI_BASE_URL`, `MEDIAGENT_OPENAI_MODEL`, and the optional API key,
 timeout, and maximum output tokens shown in `.env.example`.
 
+### Optional offline English filenames
+
+Open **快速設定 → 離線英文命名** and choose **下載並啟用**. This action takes
+effect independently of the provider settings. It downloads a pinned CPU
+runtime and two model files from GitHub and Hugging Face into
+`MEDIAGENT_DATA_DIR/naming` (approximately 310 MB to download, 320 MB on
+disk on Windows). Allow about 700 MB free for a repair. The installer checks
+SHA-256 digests before publication. No API key, GPU, external inference service
+or additional listening port is needed. Downloads are explicit. Restarting the
+server uses the local installation. Keep the data directory private, writable
+and on a filesystem that allows the runtime to execute.
+
+- Supported packs cover Windows x64, Linux x64 (glibc 2.34+), Linux ARM64
+  (glibc 2.38+) and Apple silicon. Linux hosts need libgomp, libstdc++ and
+  OpenSSL 3. The Windows runtime may require the Visual C++ redistributable.
+  The pack uses [llama.cpp](https://github.com/ggml-org/llama.cpp/releases/tag/b13865)
+  and [SmolVLM 256M Instruct](https://huggingface.co/HuggingFaceTB/SmolVLM-256M-Instruct)
+  in [Q8 GGUF format](https://huggingface.co/ggml-org/SmolVLM-256M-Instruct-GGUF/tree/main).
+- Only new managed files created **after activation** enter the queue. The
+  server processes one at a time, including CLI imports into the same library.
+  Files collected while the server is stopped wait for its next start.
+  Disabling drops pending work and keeps previous names and the local pack.
+  To release disk space, disable naming, stop the server and remove just the
+  installed model pack under the data directory.
+- A short-lived CPU process uses two threads and sees one metadata-free
+  preview up to 480 pixels on its longest side. For videos it needs FFmpeg.
+  For comics it sees the CBZ cover only. Audio and other nonvisual files
+  get a type and a short identifier. Generation has a 45-second timeout.
+  An inconclusive caption falls back to an English type and short ID.
+  Unsafe files and stale edits are left untouched.
+- English names such as `glowing-jellyfish.png` apply to the library and
+  downloads. Managed paths, source files, archive contents, IDs and provenance
+  stay intact. Local imports remain searchable by original filename. Shared
+  files use one name. The model can misidentify subjects, so click the name to
+  correct it. A manual rename takes priority and can change the managed path.
+
 ## Media operations
 
 ```bash

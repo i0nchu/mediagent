@@ -19,6 +19,7 @@ async page => {
   ui.setDefaultTimeout(4500);
   ui.on("pageerror",e => failures.push(e.message));
   try {
+    const namingChanges = [];
     await ui.route("**/api/**",route => {
       const req = route.request();
       const path = req.url().split("?")[0].split("/api/")[1];
@@ -32,6 +33,10 @@ async page => {
       if (path === "status") return ok({worker_running:true,auth_required:true,revision:"1",jobs:{pending:0,running:0}});
       if (path === "assets") return ok({assets:[asset],total:1,count:1,facets:{platforms:["local"],media_types:["audio"]}});
       if (path === "quiet.wav") return route.fulfill({contentType:"audio/wav",body:silence});
+      if (path === "naming") {
+        if (req.method() === "POST") namingChanges.push(req.postDataJSON().enabled);
+        return ok({supported:true,installed:namingChanges.length>0,enabled:!!namingChanges.at(-1),named:0,pending:0});
+      }
       if (path === "health") return ok({setup:{data_dir:"data",library_dir:"library",data_dir_writable:true,library_dir_writable:true}});
       if (path === "providers") return ok({providers:[{
         enabled:true,available:true,provider_id:"instagram",display_name:"Instagram",subscription_targets:["account","favorites"],
@@ -63,8 +68,17 @@ async page => {
     await wait("#choices input:checked");
     await click("#shield");
     await click("#choices input");
-    await click("#setup summary");
+    await click("#setup details:has(#storage) summary");
     await wait("#storage .ready");
+    await click("#naming summary");
+    await wait("#naming-on");
+    assert(!namingChanges.length && (await ui.locator("#naming-status").innerText()).includes("310 MB"),
+      "Settings installed a pack without consent or hid its size");
+    await click("#naming-on");
+    await wait("#naming-off");
+    await click("#naming-off");
+    await wait("#naming-on");
+    assert(namingChanges.join() === "true,false","Naming control changed other settings");
     await key("Escape");
     await wait("[data-open=setup]:focus");
     await click("#filter");

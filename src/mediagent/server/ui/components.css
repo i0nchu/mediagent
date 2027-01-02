@@ -69,6 +69,10 @@ input[type=checkbox]:checked { background:var(--blue); border-color:var(--blue) 
 #choices label { padding:4px 8px; gap:12px; border-radius:8px; font-weight:400 }
 #setup-form { gap:12px }
 #setup-form h3 { margin-top:4px }
+.naming-options { display:grid; gap:12px; padding:12px; border-radius:10px; background:var(--field) }
+.naming-options p { color:var(--ink); line-height:1.55 }
+.naming-options .actions:not(:has(button:not([hidden]))) { display:none }
+.naming-options .actions button { background:var(--panel); color:var(--accent) }
 #setup-form .inline,#setup-form summary { font-weight:400; gap:12px }
 #setup-form :is(summary,.inline)>svg { color:var(--muted) }
 #status { display:flex; align-items:center; gap:12px; color:var(--muted); font-size:.8125rem }

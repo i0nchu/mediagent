@@ -205,6 +205,8 @@ function lock() {
   filenameButton.removeAttribute("aria-label");
   $("#show-members").removeAttribute("aria-label");
   maskToken();
+  $("#naming").open = false;
+  $("#naming-status").textContent = "";
   state.authenticated = false;
   session++;
   revision++;

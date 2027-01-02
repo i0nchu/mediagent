@@ -20,7 +20,7 @@ _SCRIPT = "\n".join(
     for part in (
         "workspace", "components", "pickers", "playback", "motion", "work-browser", "work-actions", "library", "reel",
         "viewer", "rename",
-        "zoom-motion", "activity",
+        "zoom-motion", "naming", "activity",
     )
 )
 _STYLES = "\n".join(

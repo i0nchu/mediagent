@@ -2,6 +2,7 @@
 
 ## Features
 
+- [x] Optional offline English filenames for newly collected files, with a verified local model pack and a cancellable SQLite queue.
 - [x] Work-scoped preview navigation, resumable item grids and inline managed-file renaming with shared-file impact checks.
 - [x] V2 media workspace with separate work and item favorites, live search, loaded-card selection, queue results, batch restore, mobile previews and a privacy screen.
 - [x] Upgrade V1 libraries to schema 20 with a read-only preflight, a verified copy, resumable mappings and guarded historical groups.

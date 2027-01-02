@@ -26,6 +26,7 @@ from mediagent.core.intake_policy import DownloadPolicy
 from mediagent.core.tooling import ToolContext
 from mediagent.server import asset_media, auth, protocol, public_api, work_catalog
 from mediagent.server.catalog import AssetCatalog
+from mediagent.server.naming import NamingService
 from mediagent.server.worker import BackgroundWorker
 from mediagent.tools.add_tools import validate_add_url
 from mediagent.tools.defaults import create_default_registry
@@ -85,6 +86,10 @@ class BatchAssetsPayload(BaseModel):
     add_tags: list[str] = Field(default_factory=list)
     remove_tags: list[str] = Field(default_factory=list)
     reason: str | None = None
+
+
+class NamingPayload(BaseModel):
+    enabled: bool = Field(strict=True)
 
 
 class SetupWizardPayload(BaseModel):
@@ -160,6 +165,7 @@ def create_app(
         db_path, library_dir, data_dir, low_power=low_power, cache_mib=cache_mib,
     )
     mutations = asyncio.Lock()
+    naming = NamingService(db_path, data_dir, library_dir, low_power=low_power)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -167,9 +173,11 @@ def create_app(
         try:
             if enable_worker:
                 await worker.start(database_ready=True)
+            await naming.start()
             yield
         finally:
             try:
+                await naming.stop()
                 await worker.stop()
             finally:
                 await thumbs.close()
@@ -306,6 +314,14 @@ def create_app(
             "works_enabled": True,
             "jobs": public_api.health_counts(db_path)["jobs"],
         }, headers={"ETag": etag})
+
+    @app.get("/api/naming")
+    def naming_status() -> dict[str, Any]:
+        return naming.status()
+
+    @app.post("/api/naming")
+    async def naming_configure(payload: NamingPayload) -> dict[str, Any]:
+        return await naming.configure(payload.enabled)
 
     # --- Setup Wizard ---
     @app.get("/api/setup")

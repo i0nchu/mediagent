@@ -149,6 +149,17 @@
         <button type="button" id="theme" data-icon="sun">切換外觀</button></div>
       <label class="inline" data-icon="hide">切換到其他分頁時隱藏內容<input type="checkbox" role="switch" id="shield"></label>
       <details><summary data-icon="drive">儲存空間<span data-icon="chevron"></span></summary><div id="storage"></div></details>
+      <details id="naming">
+        <summary data-icon="image">離線英文命名<span data-icon="chevron"></span></summary>
+        <div class="naming-options">
+          <p>只替新收錄的檔案產生英文顯示名稱和下載檔名。保留原檔路徑，圖片留在本機。</p>
+          <small id="naming-status" role="status"></small>
+          <div class="actions">
+            <button type="button" id="naming-off" hidden>停用</button>
+            <button type="button" id="naming-on" class="secondary" hidden>下載並啟用</button>
+          </div>
+        </div>
+      </details>
       <h3>啟用來源</h3><div id="choices"></div>
       <small>帳號憑證請在伺服器的環境設定或工作階段檔案中管理。</small>
       <div class="actions"><button type="button" id="logout" data-icon="logout" hidden>登出</button><button type="button" data-close>取消</button><button class="primary">儲存設定</button></div>
