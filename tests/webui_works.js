@@ -18,15 +18,26 @@ async page => {
   const previewing = title => ui.waitForFunction(s => document.querySelector("#asset-lightbox").open &&
     document.querySelector("#file-title").textContent === s,title);
   // Click fractions of the rendered photo, including portrait photos on a wide stage.
-  const photo = async fraction => {
+  const photoPoint = async fraction => {
     const image = ui.locator("#player img");
-    const point = await image.evaluate(async (img,x) => {
+    return image.evaluate(async (img,x) => {
       await img.decode();
       const frame = img.parentElement.getBoundingClientRect();
       const width = Math.min(frame.width,frame.height*img.naturalWidth/img.naturalHeight);
       return [frame.left+frame.width/2+(x-.5)*width,frame.top+frame.height/2];
     },fraction);
-    await ui.mouse.click(...point);
+  };
+  const photo = async fraction => ui.mouse.click(...await photoPoint(fraction));
+  const checkHint = async (expected = "") => {
+    const hints = await ui.locator(".turn-hint").evaluateAll(nodes => nodes.filter(node => {
+      const style = getComputedStyle(node);
+      return style.display !== "none" && style.opacity !== "0";
+    }).map(node => getComputedStyle(node).pointerEvents === "none" ? node.dataset.icon : "blocking"));
+    assert(hints.join() === expected,"Unexpected photo navigation hint: "+hints.join());
+  };
+  const hoverPhoto = async (fraction,expected) => {
+    await ui.mouse.move(...await photoPoint(fraction));
+    await checkHint(expected);
   };
   const closePreview = async () => {
     await click("#preview-back");
@@ -214,13 +225,21 @@ async page => {
     assert(await ui.locator(".details").isHidden(),"Details should start collapsed");
     assert((await ui.locator("#work-position").textContent()).includes("1 / 200"),"Work position missing");
     assert(!images.some(url => url.includes("id=m")),"Adjacent originals prefetched");
+    await hoverPhoto(.2);
+    await hoverPhoto(.8,"right");
+    await ui.mouse.move(20,20);
+    await checkHint();
     await photo(.25);
     await previewing("項目 0.png");
     await photo(.75);
     await previewing("項目 1.png");
     assert(!await ui.locator("#prev:visible,#next:visible").count(),"Navigation arrows cover the image");
+    await hoverPhoto(.25,"left");
+    await hoverPhoto(.5);
+    await hoverPhoto(.75,"right");
     await photo(.5);
     await wait("#player.zoomed");
+    await hoverPhoto(.2);
     await photo(.75);
     await previewing("項目 1.png");
     if (await ui.locator("#player.zoomed").count()) await click("#zoom");
@@ -230,6 +249,8 @@ async page => {
     await previewing("項目 1.png");
     await photo(.70);
     await previewing("項目 2.png");
+    await hoverPhoto(.8);
+    await hoverPhoto(.2,"left");
     await photo(.75);
     await previewing("項目 2.png");
     await ui.keyboard.press("ArrowLeft");
@@ -262,6 +283,7 @@ async page => {
     await click("#work-next");
     await previewing("作品 1.png");
     assert(await ui.locator("#reel").isHidden(),"Comic exposed internal navigation");
+    await hoverPhoto(.75);
     await photo(.75);
     await previewing("作品 1.png");
     assert(!previews.some(p => p.work_id === "w1"),"Comic requested internal pages");
@@ -282,6 +304,7 @@ async page => {
       for (const x of [.7,.6,.5,.4,.3,.2]) await touch("touchMove",x);
       await touch("touchEnd");
       await previewing("項目 1.png");
+      await checkHint();
       await touch("touchStart",.8);
       await touch("touchEnd");
       await previewing("項目 2.png");

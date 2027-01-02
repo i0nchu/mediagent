@@ -504,7 +504,12 @@ function zoom(on) {
 $("#zoom").onclick = () => zoom(!$("#player").classList.contains("zoomed"));
 const stage = $("#player");
 let drag, neighbor, swipeFrame, swipeX = 0, didDrag = false;
+function clearTurnHint() {
+  delete stage.dataset.turn;
+}
+stage.addEventListener("pointerleave",clearTurnHint);
 function clearSwipe() {
+  clearTurnHint();
   cancelAnimationFrame(swipeFrame);
   drag = null;
   neighbor?.remove();
@@ -553,6 +558,7 @@ stage.onclick = e => {
   if (!didDrag && !tapped) tapImage(e);
 };
 stage.onpointerdown = e => {
+  clearTurnHint();
   tapped = didDrag = false;
   if (!e.isPrimary) { clearSwipe(); didDrag = true; return; }
   if (e.pointerType === "mouse" || stage.classList.contains("zoomed") || !previewItem() ||
@@ -567,7 +573,10 @@ stage.onpointerdown = e => {
 stage.onpointermove = e => {
   if (e.pointerType === "mouse" && e.target.matches("img")) {
     const side = imageSide(e);
-    const cursor = !side ? "" : !canMoveItem(side) ? "default" : side < 0 ? "w-resize" : "e-resize";
+    const turn = side && canMoveItem(side) && finePointer.matches ? (side < 0 ? "left" : "right") : null;
+    if (turn && stage.dataset.turn !== turn) stage.dataset.turn = turn;
+    else if (!turn && stage.dataset.turn) clearTurnHint();
+    const cursor = !side ? "" : turn ? "pointer" : "default";
     if (e.target.style.cursor !== cursor) e.target.style.cursor = cursor;
     return;
   }

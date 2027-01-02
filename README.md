@@ -41,6 +41,8 @@ Use a single server process per database.
   Switch between **作品** for posts and **項目** for individual results.
 - Open a work and click the left or right third of a photo, swipe, or press
   Left/Right to browse **within that work**. Click the center to zoom.
+  With a mouse, hovering over a side shows a chevron only when another
+  item is available in that direction. Zooming hides both hints.
   Use the skip icons beside the work counter to switch works. The grid icon
   opens all items. Use **回到預覽** to resume. The tab remembers up to
   32 positions in memory until reload or logout. Single items and comic

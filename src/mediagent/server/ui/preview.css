@@ -34,6 +34,7 @@
 }
 .preview { grid-area:2/1/3/3; min-width:0 }
 #player:not(.zoomed):not(:fullscreen) { touch-action:pan-y pinch-zoom }
+.turn-hint { display:none }
 .preview-footer {
   grid-area:3/1/4/3; min-width:0;
   container:preview-bar / inline-size;
@@ -108,6 +109,20 @@
 #tag-form:has(input:valid) button.icon { background:var(--blue); color:var(--on) }
 
 @media (hover:hover) and (pointer:fine) {
+  .turn-hint {
+    position:absolute; inset-block:0; margin-block:auto; pointer-events:none;
+    display:flex; align-items:center; height:min(100%,360px); width:clamp(68px,10%,128px);
+    padding-inline:var(--viewer-pad); color:white; opacity:0;
+    background:radial-gradient(ellipse 100% 50% at var(--edge) 50%,#06090d85,transparent);
+  }
+  .turn-hint svg { width:26px; height:26px; filter:drop-shadow(0 1px 3px #0009) }
+  .turn-hint[data-icon=left] { left:0; --edge:0% }
+  .turn-hint[data-icon=right] { right:0; --edge:100%; justify-content:flex-end }
+  #player[data-turn=left] ~ .turn-hint[data-icon=left],
+  #player[data-turn=right] ~ .turn-hint[data-icon=right] { opacity:1 }
+  @media (prefers-reduced-motion:no-preference) {
+    body:not(.keyboard) .turn-hint { transition:opacity 125ms var(--ease-out) }
+  }
   #tag-form button.icon:enabled:hover { background:var(--accent); color:var(--bg) }
   #reel button:enabled:hover { opacity:1 }
 }
