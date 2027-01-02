@@ -293,6 +293,14 @@ def rename_member(db_path: Path, library_root: Path, work_id: str, member_id: st
             "SELECT 1 FROM library_entries WHERE local_path=? AND id!=? LIMIT 1", (str(target), entry_id)
         ).fetchone():
             raise FileExistsError
+        # A generated name can differ from the on-disk basename. Keep the
+        # existing same-directory conflict check for these visible names too.
+        labels = connection.execute("""
+            SELECT local_path FROM library_entries WHERE display_name_override IS NOT NULL
+            AND display_name_override=? COLLATE NOCASE AND id!=? AND state='active'
+        """, (filename, entry_id))
+        if any(Path(row[0]).parent == target.parent for row in labels):
+            raise FileExistsError
 
     if target.name != source.name and target.exists():
         raise FileExistsError

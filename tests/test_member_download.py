@@ -42,7 +42,10 @@ class MemberDownloadTests(unittest.TestCase):
         return cards
 
     def test_read_current_local_metadata_without_rebuilding_cards_or_leaking_sibling_names(self):
-        cards = self.open_shared()
+        # Existing files from before the short-name policy still use local metadata.
+        with patch.object(auto_naming, "name_new_entry"):
+            cards = self.open_shared()
+        self.assertIn("Original.JPEG", [card["filename"] for card in cards])
         with db.connect(self.db) as con:
             con.execute("""UPDATE media_items SET metadata_json='{"local":{"original_name":"Updated.JPEG"}}'
                            WHERE platform='local'""")
@@ -51,6 +54,27 @@ class MemberDownloadTests(unittest.TestCase):
             for card in cards:
                 name = work_catalog.member_filename(self.db, card["member_id"], card["entry_id"], "fallback")
                 self.assertEqual(name, "Updated.JPEG" if card["filename"] == "Original.JPEG" else card["filename"])
+
+    @unittest.skipUnless(SERVER, "Requires server extra")
+    def test_no_model_short_name_on_shared_downloads_and_local_search(self):
+        from fastapi.testclient import TestClient
+
+        from mediagent.server.app import create_app
+
+        app = create_app(db_path=self.db, data_dir=self.data, library_dir=self.library,
+                         cwd=self.root, env={}, enable_worker=False)
+        with TestClient(app) as client:
+            cards = self.open_shared()
+            self.assertEqual(len({Path(card["filename"]).stem for card in cards}), 1)
+            for card in cards:
+                name = card["filename"]
+                self.assertRegex(name, r"^photo-[0-9a-f]{6}\.(?:jpg|JPEG)$")
+                reply = client.get(card["media_url"] + "?download=1")
+                self.assertEqual(reply.headers["Content-Disposition"], f"attachment; filename*=UTF-8''{name}")
+                self.assertEqual(reply.content, (self.root / "Original.JPEG").read_bytes())
+            local, = work_catalog.query_works(self.db, view="members", query="Original.JPEG")["assets"]
+            self.assertTrue(local["filename"].endswith(".JPEG"))
+            self.assertFalse(client.get("/api/naming").json()["enabled"])
 
     @unittest.skipUnless(SERVER, "Requires server extra")
     def test_auto_label_applies_to_open_download_links_without_a_second_gallery_query(self):

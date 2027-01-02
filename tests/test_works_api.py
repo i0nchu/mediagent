@@ -140,7 +140,8 @@ class WorksApiTests(unittest.TestCase):
     def test_rename_revalidates_after_hash_and_cannot_overwrite_late_arrivals(self):
         item = next(m for m in self.query(view="members")["assets"] if self.client.get(m["media_url"]).content == b"x")
         target = self.path.parent / "later.jpg"
-        source = self.path.parent / item["filename"]
+        source = self.path.parent / "first-0.jpg"
+        self.assertRegex(item["filename"], r"^photo-[0-9a-f]{6}\.jpg$")
         original = library_content._rename_exclusive
 
         def occupy(src, dest):
@@ -214,7 +215,8 @@ class WorksApiTests(unittest.TestCase):
                 self.path, path, platform="jmcomic", remote_id="photo:book", file_key=path.name,
                 mime_type=mime, relative_path=path.name,
             )
-        book = self.query(view="members", query="book.cbz")["assets"][0]
+        book, = self.query(view="members", media_type="comic")["assets"]
+        self.assertRegex(book["filename"], r"^comic-[0-9a-f]{6}\.cbz$")
         self.assertEqual(book["mode"], "whole")
         with db.connect(self.path) as con:
             page_id = con.execute("SELECT id FROM library_entries WHERE local_path=?", (str(page),)).fetchone()[0]

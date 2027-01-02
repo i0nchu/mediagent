@@ -599,6 +599,24 @@ def iter_file_range(path: Path, start: int, end: int, chunk_size: int = STREAM_C
             yield chunk
 
 
+# Local imports of identical bytes may add a source without another file.
+# A source-only alias is unambiguous only for an asset with one representation.
+# Preserve the legacy API's explicit-rename behavior and never search raw paths.
+_ORIGINAL_NAME_MATCH = """
+    OR EXISTS (
+        SELECT 1 FROM asset_sources s JOIN media_items mi ON mi.id = s.media_item_id
+        WHERE v.entry_id IS NOT NULL AND s.asset_id = v.asset_id AND mi.platform = 'local'
+          AND instr(casefold(original_name(mi.metadata_json)), :query)
+          AND (EXISTS (SELECT 1 FROM media_files f WHERE f.media_item_id = mi.id
+                       AND f.library_entry_id = v.entry_id)
+               OR NOT EXISTS (SELECT 1 FROM asset_representations r
+                              WHERE r.asset_id = v.asset_id AND r.library_entry_id != v.entry_id))
+          AND NOT EXISTS (SELECT 1 FROM library_operations op WHERE op.library_entry_id = v.entry_id
+                          AND op.operation_type = 'rename' AND op.state = 'completed')
+    )
+"""
+
+
 _BULK_ASSETS_SQL = """
 WITH mf_dedup AS (
     SELECT mf.library_entry_id, MAX(mf.mime_type) AS mime_type, MAX(mf.size_bytes) AS size_bytes,
@@ -659,7 +677,8 @@ filtered AS MATERIALIZED (
       AND (:platform = '' OR LOWER(COALESCE(NULLIF(m.platform, ''), 'local')) = :platform)
       AND (:tag = '' OR has_tag(a.metadata_json, :tag))
       AND (:query = '' OR search(:query, a.metadata_json, filename, asset_id, entry_id,
-                                 LOWER(COALESCE(NULLIF(m.platform, ''), 'local')), m.author_name, m.remote_id))
+                                 LOWER(COALESCE(NULLIF(m.platform, ''), 'local')), m.author_name, m.remote_id)
+           {original_name_match})
 ),
 totals AS (
     SELECT (SELECT COUNT(*) FROM {matches}) AS total,
@@ -780,6 +799,7 @@ def query_assets(
     # filtered projection entirely when browsing. All user values stay bound.
     sql = _BULK_ASSETS_SQL.format(
         order=_ORDER_BY.get(sort, _ORDER_BY["newest"]),
+        original_name_match=_ORIGINAL_NAME_MATCH if normalized_query and normalized_platform in {"", "local"} else "",
         matches="filtered" if normalized_type or normalized_platform or normalized_tag or normalized_query else "visible",
         asset_scope="AND a.id = :asset_id" if asset_id else "",
         file_scope=(

@@ -47,22 +47,64 @@ class AssetSourcesApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
-    def import_local(self) -> dict:
-        sample = self.library.parent / "Zebra 主角.png"
+    def import_local(self, name: str = "Zebra 主角.png", *, legacy: bool = False) -> dict:
+        sample = self.library.parent / name
         sample.write_bytes(PNG_1X1)
         result = local_import.import_input(
             db_path=self.database, library_root=self.library, input_path=sample,
             configured_library_roots=[self.library], data_dir=self.database.parent, dry_run=False,
         )
-        return result["results"][0]
+        imported = result["results"][0]
+        if legacy:
+            # Pre-upgrade entries without an override keep the original local name.
+            with db.connect(self.database) as connection:
+                connection.execute(
+                    "UPDATE library_entries SET display_name_override = NULL WHERE local_path = ?",
+                    (imported["target_path"],),
+                )
+        return imported
 
     def assert_download(self, item: dict, name: str) -> None:
         response = self.client.get(item["media_url"] + "&download=1")
         self.assertEqual(response.content, PNG_1X1)
         self.assertEqual(response.headers["content-disposition"], "attachment; filename*=UTF-8''" + quote(name))
 
-    def test_original_name_drives_listing_search_sort_and_download_until_renamed(self) -> None:
+    def test_short_name_drives_listing_and_download_with_searchable_local_aliases(self) -> None:
         imported = self.import_local()
+        item, = self.listing(asset_id=imported["asset_id"])["assets"]
+        self.assertRegex(item["filename"], r"^photo-[0-9a-f]{6}\.png$")
+        self.assertNotIn("Zebra", str(item))
+        self.assert_download(item, item["filename"])
+        duplicate = self.import_local("Second copy.png")
+        self.assertEqual(duplicate["asset_id"], imported["asset_id"])
+        for query in (item["filename"], "zebra 主角", "SECOND COPY"):
+            with self.subTest(query=query):
+                result = self.client.post("/api/assets/search", json={"query": query}).json()
+                found, = result["assets"]
+                self.assertEqual(found["entry_id"], item["entry_id"])
+                self.assertEqual(found["filename"], item["filename"])
+        self.assertEqual(self.listing(query=self.library.parent.name)["total"], 0)
+        library_content.rename_entry(
+            self.database, entry_id=item["entry_id"], name="Chosen", library_root=self.library,
+        )
+        self.assertEqual(self.listing(query="zebra")["total"], 0)
+        self.assertEqual(self.listing(query="Second copy")["total"], 0)
+
+    def test_local_alias_does_not_match_sibling_or_other_platform(self) -> None:
+        imported = self.import_local()
+        item, = self.listing(asset_id=imported["asset_id"])["assets"]
+        with db.connect(self.database) as connection:
+            sid = connection.execute(
+                "SELECT media_item_id FROM asset_sources WHERE asset_id = ?", (imported["asset_id"],)
+            ).fetchone()[0]
+        assets.attach_media_item(self.database, media_item_id=sid, asset_id="asset_first")
+        self.assertEqual(self.listing()["total"], 2)
+        found, = self.listing(query="zebra 主角", platform="local")["assets"]
+        self.assertEqual(found["entry_id"], item["entry_id"])
+        self.assertEqual(self.listing(query="zebra", platform="pixiv")["total"], 0)
+
+    def test_legacy_original_name_drives_listing_search_sort_and_download_until_renamed(self) -> None:
+        imported = self.import_local(legacy=True)
         self.assertNotEqual(Path(imported["target_path"]).name, "Zebra 主角.png")
         names = [item["filename"] for item in self.listing(sort="name")["assets"]]
         self.assertEqual(names, ["asset_first.png", "Zebra 主角.png"])
@@ -78,7 +120,7 @@ class AssetSourcesApiTests(unittest.TestCase):
         self.assert_download(renamed, "Renamed")
 
     def test_unsafe_or_missing_original_names_fall_back_to_the_managed_basename(self) -> None:
-        imported = self.import_local()
+        imported = self.import_local(legacy=True)
         fallback = Path(imported["target_path"]).name
         for name in (None, "../other.png", r"dir\other.png", "C:other.png", "file\nname", ["other"]):
             with self.subTest(name=name), db.connect(self.database) as connection:
@@ -90,6 +132,7 @@ class AssetSourcesApiTests(unittest.TestCase):
                 item = self.listing(asset_id=imported["asset_id"])["assets"][0]
                 self.assertEqual(item["filename"], fallback)
                 self.assert_download(item, fallback)
+                self.assertEqual(self.listing(query="other")["total"], 0)
 
     def test_completed_job_alias_resolves_to_canonical_files_without_widening_unknown_ids(self) -> None:
         self.seed("asset_second", "instagram")
