@@ -37,14 +37,23 @@ Use a single server process per database.
   On phones, tap the magnifier to search and find the layouts under **篩選**.
   In sort, source and subscription menus, use the arrow keys to highlight
   an option, Enter to apply it, or Escape to close without changing the value.
-  Use the arrow keys to move between items. In the preview, swipe or press
-  Left/Right to browse, `Z` to zoom an image, `F` to toggle **收藏**,
-  and Escape to close. Switch between **作品** and **項目** to browse
-  posts or individual items. Favorite a post or just the photos you want.
+  Switch between **作品** for posts and **項目** for individual results.
+- Open a work and swipe or press Left/Right to browse **within that work**.
+  Use **上一件作品** or **下一件作品** to switch works. **全部 … 項**
+  opens the grid. Use **回到預覽** to resume. The tab remembers up to
+  32 positions in memory until reload or logout. Single items and comic
+  chapters have no internal navigation. Opening an item from a results
+  list follows that list instead. The strip reuses thumbnails without
+  fetching adjacent originals. Press `Z` to zoom and `F` to toggle **收藏**.
+  In **檔案資訊與操作**, choose **整件作品** to manage the whole post.
   A work's tags apply to its items. A favorite item does not favorite its siblings.
-  The preview strip lets you jump between items on the current page.
-  It reuses loaded thumbnails and never fetches adjacent originals.
-  Focus the playback timeline and press Left/Right to seek five seconds.
+- To rename a managed file, click its name in the info panel, type the new
+  name and press Enter. The extension is fixed. Escape or leaving the field
+  cancels the edit. For a shared file, the field shows how many items will
+  change together, including recoverable ones. Renaming a comic updates
+  its CBZ title without renaming the source pages. Escape closes the panel
+  before the preview.
+- Focus the playback timeline and press Left/Right to seek five seconds.
   Audio and video share volume and speed controls. Video offers fullscreen
   and picture-in-picture when the browser supports them.
 - **多選** selects loaded cards. Shift-click selects a range. Automatic
@@ -86,6 +95,14 @@ A filtered total may be unknown. A cursor is tied to its filters and revision.
 On a stale cursor the gallery can resume at an item ID. Normal browsing
 retains two batches of up to 48 cards each. Low-memory or metered devices
 request at most 24 per batch. Data saver and 2G disable automatic paging.
+For a work's preview, use `view: "members"` with `work_id` and `sort: "position"`.
+An `anchor_id` seeks a member and returns its current zero-based offset.
+`POST /api/works/{work_id}/members/{member_id}/rename` takes the active
+`entry_id`, `expected_revision` and a filename with the unchanged extension.
+Send `name` only as a basename. To commit, include `dry_run: false` and
+`expected_references` matching the card's `references`. A stale revision,
+changed reference count or existing destination blocks the rename.
+
 The original `POST /api/assets/search` and `GET /api/assets` retain offset paging. The server limits JSON
 requests to 1 MiB. Job results expose counts and asset IDs. Retry inputs
 stay in SQLite, and job URLs in the browser omit the query string. The CLI

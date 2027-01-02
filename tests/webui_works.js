@@ -2,7 +2,7 @@ async page => {
   // playwright-cli run-code --filename=tests/webui_works.js with the WebUI open.
   // Only the HTML comes from the server. Intercept every read, image and mutation.
   const context = await page.context().browser().newContext({
-    viewport:{width:1366,height:860},reducedMotion:"reduce",serviceWorkers:"block",
+    viewport:{width:1366,height:860},reducedMotion:"reduce",serviceWorkers:"block",hasTouch:true,
   });
   const ui = await context.newPage();
   ui.setDefaultTimeout(5000);
@@ -15,6 +15,13 @@ async page => {
   const open = id => tile(id)+" .open";
   const button = unit => `#unit-switch [data-unit="${unit}"]`;
   const back = () => ui.keyboard.press("Escape");
+  const previewing = title => ui.waitForFunction(s => document.querySelector("#asset-lightbox").open &&
+    document.querySelector("#file-title").textContent === s,title);
+  const absent = async selector => await ui.locator(selector).isHidden() || await ui.locator(selector).isDisabled();
+  const closePreview = async () => {
+    await click("#preview-back");
+    await ui.waitForSelector("#asset-lightbox",{state:"hidden"});
+  };
   const checkBounds = async () => {
     await ui.evaluate(() => { document.querySelector("#total").textContent = "100,000"; });
     for (const width of [1100,901,768,390,375,320,1366]) {
@@ -29,20 +36,71 @@ async page => {
     }
     await ui.evaluate(() => { document.querySelector("#total").textContent = "200"; });
   };
-  let stale = false, reject = false, holdPlan = false, releasePlan;
-  const images = [];
+  let stale = false, reject = false, holdPlan = false, releasePlan, holdMembers = false, releaseMembers;
+  const images = [], previews = [], renames = [];
+  const sizes = {0:3,3:1,4:2,5:101,6:2};
+  const partID = (i,n) => i ? `m${i}-${n}` : `m${n}`;
   const work = i => ({
-    item_key:`w${i}`,work_id:`w${i}`,member_id:null,asset_id:`a${i}`,media_type:i === 1 ? "comic" : "image",
-    mode:i === 0 ? "parts" : "whole",member_count:i === 0 ? 3 : 1,matched_count:i === 0 ? 3 : 1,
+    item_key:`w${i}`,work_id:`w${i}`,member_id:null,asset_id:`a${i}`,entry_id:`e${i}-0`,media_type:i === 1 ? "comic" : "image",
+    cover_member_id:partID(i,0),mode:sizes[i] ? "parts" : "whole",member_count:sizes[i] || 1,matched_count:sizes[i] || 1,
     revision:7,review:i === 2,has_favorites:i === 0,filename:`作品 ${i}.png`,
     size_bytes:1000,platform:"local",preview_kind:i === 1 ? "comic" : "image",
     thumbnail_url:`/api/t.svg?id=${i}`,media_url:`/api/full.svg?id=${i}`,tags:["風景"],inherited_tags:[],
   });
   const works = Array.from({length:200},(_,i) => work(i));
-  const members = Array.from({length:3},(_,i) => ({
-    ...work(0),item_key:`m${i}`,member_id:`m${i}`,filename:`項目 ${i}.png`,
-    tags:i === 0 ? ["收藏"] : [],inherited_tags:["風景"],
-  }));
+  const byWork = new Map(works.map((w,i) => [w.work_id,Array.from({length:w.member_count},(_,j) => {
+    const id = partID(i,j);
+    return {...w,item_key:id,member_id:id,references:i === 6 && j === 1 ? 2 : 1,entry_id:`e${i}-${j}`,filename:i ? `作品 ${i} · ${j}.png` : `項目 ${j}.png`,
+      thumbnail_url:j ? "/api/t.svg?id="+id : w.thumbnail_url,media_url:j ? "/api/full.svg?id="+id : w.media_url,
+      tags:!i && !j ? ["收藏"] : [],inherited_tags:["風景"]};
+  })]));
+  const members = byWork.get("w0");
+  const checkRename = async () => {
+    const stem = ui.locator("#rename-stem");
+    const start = async value => {
+      await click("#details-name");
+      await wait("#rename-form #rename-stem:focus");
+      assert(await stem.evaluate(input => input.selectionStart === 0 && input.selectionEnd === input.value.length),
+        "Clicking the filename did not select its stem");
+      assert((await ui.locator("#rename-suffix").textContent()).trim() === ".png","Missing locked extension");
+      assert(!await ui.locator("#rename-form button").count(),"Rename added separate action buttons");
+      await stem.fill(value);
+    };
+    await click(open("w6"));
+    await previewing("作品 6 · 0.png");
+    await click("#info");
+    await start("取消");
+    await back();
+    await wait("#details-name");
+    assert(await ui.locator("#rename-form").isHidden(),"Escape did not end editing");
+    await start("失去焦點");
+    await stem.blur();
+    await wait("#details-name");
+    assert(await ui.locator("#rename-form").isHidden() && !renames.length,"Cancelled rename sent a request");
+    await start("夏日.傍晚");
+    await stem.evaluate(input => {
+      input.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true}));
+      input.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true,cancelable:true}));
+      input.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true}));
+    });
+    assert(await stem.isVisible() && !renames.length,"IME conversion committed a filename");
+    await stem.press("Enter");
+    await previewing("夏日.傍晚.png");
+    assert(renames.length === 1 && renames[0].dry_run === false &&
+      renames[0].expected_references === 1 && renames.every(r => r.name === "夏日.傍晚.png" &&
+        r.expected_revision === 7 && r.entry_id === "e6-0"),"Incorrect single-file rename");
+    await click("#details-close");
+    await click("#next");
+    await previewing("作品 6 · 1.png");
+    await click("#info");
+    await start("同一份檔案");
+    assert((await ui.locator("#rename-impact").innerText()).includes("2 個項目"),"Missing inline shared-file notice");
+    await stem.press("Enter");
+    await previewing("同一份檔案.png");
+    assert(renames.length === 2 && renames[1].dry_run === false && renames[1].expected_references === 2 &&
+      renames[1].expected_revision === 8 && renames[1].entry_id === "e6-1","Shared rename lost its scope");
+    await closePreview();
+  };
   try {
     await ui.route("**/*",route => {
       const request = route.request();
@@ -57,9 +115,25 @@ async page => {
           body:'<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60"><rect width="100" height="60" fill="#425da0"/></svg>'});
       }
       const body = request.postDataJSON();
+      if (/^works\/w6\/members\/m6-[01]\/rename$/.test(path) && request.method() === "POST") {
+        const item = byWork.get("w6").find(m => m.member_id === path.split("/")[3]);
+        const references = item.member_id === "m6-1" ? 2 : 1;
+        renames.push(body);
+        if (body.entry_id !== item.entry_id || body.expected_revision !== item.revision ||
+            (!body.dry_run && body.expected_references !== references)) return conflict("revision_conflict");
+        if (!body.dry_run) {
+          item.filename = body.name;
+          if (item.member_id === works[6].cover_member_id) works[6].filename = body.name;
+          works[6].revision++;
+          for (const sibling of byWork.get("w6")) sibling.revision = works[6].revision;
+        }
+        return ok({filename:body.name,references,revision:item.revision});
+      }
       if (path === "works/query" && request.method() === "POST") {
+        if (body.work_id && body.sort === "position") previews.push(body);
         if (stale && body.cursor) { stale = false; return conflict("stale_cursor"); }
-        const source = body.view === "works" ? works : body.work_id === "w0" ? members : members.concat({...work(1),item_key:"c0",member_id:"c0"});
+        const source = body.view === "works" ? works : body.work_id ? byWork.get(body.work_id)
+          : members.concat({...work(1),item_key:"c0",member_id:"c0"});
         const favorites = members.filter(m => m.tags.includes("收藏"));
         const all = body.query ? source.filter(row => row.filename.includes(body.query))
           : body.tag === "收藏" ? body.view === "works" ? [{...works[0],matched_count:favorites.length}] : favorites
@@ -69,9 +143,13 @@ async page => {
         if (offset < 0) return conflict("stale_cursor");
         const assets = all.slice(offset,offset+body.limit);
         const more = offset+assets.length < all.length;
-        return ok({offset,count:assets.length,total:body.query ? null : all.length,assets,
+        const send = () => ok({offset,count:assets.length,total:body.query ? null : all.length,assets,
           has_more:more,next_cursor:more ? `n${offset+assets.length}` : null,prev_cursor:offset ? `p${offset}` : null,
           facets:{platforms:["local"],media_types:["image","comic"]}});
+        if (holdMembers && body.work_id === "w4") {
+          return new Promise(resolve => { releaseMembers = () => resolve(send()); });
+        }
+        return send();
       }
       if (path === "works/actions" && request.method() === "POST") {
         if (body.dry_run) {
@@ -85,10 +163,11 @@ async page => {
         const results = body.targets.map(t => {
           const row = works.find(w => w.work_id === t.work_id);
           row.revision++;
-          if (row.work_id === "w0") for (const m of members) m.revision = row.revision;
+          const siblings = byWork.get(row.work_id);
+          for (const m of siblings) m.revision = row.revision;
           const member_tags = {};
           if (body.action === "tag") {
-            const targets = t.scope === "members" ? members.filter(m => t.member_ids.includes(m.member_id)) : [row];
+            const targets = t.scope === "members" ? siblings.filter(m => t.member_ids.includes(m.member_id)) : [row];
             for (const target of targets) {
               target.tags = target.tags.filter(tag => !(body.remove_tags || []).includes(tag)).concat(body.add_tags || []);
               if (target.member_id) member_tags[target.member_id] = target.tags;
@@ -107,6 +186,70 @@ async page => {
     assert(!images.length,"Prefetched originals");
     assert(await ui.locator(tile("w2")+" .like").isHidden(),"Review edit enabled");
     await click(open("w0"));
+    await previewing("項目 0.png");
+    await wait("#reel [aria-current]");
+    assert(previews[0]?.work_id === "w0" && previews[0].view === "members","Missing member query");
+    assert(await ui.locator("#reel button").count() === 3 && await absent("#prev"),"Reel leaked other works");
+    assert(await ui.locator(".details").isHidden(),"Details should start collapsed");
+    assert((await ui.locator("#work-position").textContent()).includes("1 / 200"),"Work position missing");
+    assert(!images.some(url => url.includes("id=m")),"Adjacent originals prefetched");
+    await click("#next");
+    await previewing("項目 1.png");
+    await ui.keyboard.press("ArrowRight");
+    await previewing("項目 2.png");
+    assert(await absent("#next"),"Last member offered an implicit jump to the next work");
+    await ui.keyboard.press("ArrowRight");
+    await previewing("項目 2.png");
+    assert((await ui.locator("#position").textContent()).includes("3 / 3"),"Missing member position");
+    await click("#info");
+    await wait("#tags .inherited");
+    assert((await ui.locator("#file-actions a").getAttribute("href")).includes("id=m2"),"Downloaded cover instead of item");
+    await click("#file-actions button");
+    await wait("#confirm[open]");
+    assert(plans.at(-1).targets[0].member_ids.join() === "m2","Remove widened to the full work");
+    await click('#confirm [value=cancel]');
+    await ui.waitForFunction(() => !changing);
+    await click("#scope-work");
+    await wait("#work-love");
+    await click("#file-actions button");
+    await wait("#confirm[open]");
+    assert(plans.at(-1).targets[0].scope === "work" && !plans.at(-1).targets[0].member_ids.length,
+      "Explicit whole-work scope lost");
+    await click('#confirm [value=cancel]');
+    await ui.waitForFunction(() => !changing);
+    await click("#scope-item");
+    await wait("#tags .inherited");
+    await click("#details-close");
+    await wait("#info:focus");
+    await click("#work-next");
+    await previewing("作品 1.png");
+    assert(await absent("#prev") && await absent("#next") && await ui.locator("#reel").isHidden(),
+      "Comic exposed internal navigation");
+    assert(!previews.some(p => p.work_id === "w1"),"Comic requested internal pages");
+    await click("#work-prev");
+    await previewing("項目 2.png");
+    await ui.locator("#reel button").first().click();
+    await previewing("項目 0.png");
+
+    // A horizontal swipe is local to this work, even when the work itself has siblings.
+    if (context.browser().browserType().name() === "chromium") {
+      await ui.setViewportSize({width:390,height:844});
+      const session = await context.newCDPSession(ui);
+      const box = await ui.locator("#player img").boundingBox();
+      const touch = (type,x) => session.send("Input.dispatchTouchEvent",{type,
+        touchPoints:x == null ? [] : [{x:box.x+box.width*x,y:box.y+box.height/2}]});
+      await touch("touchStart",.8);
+      for (const x of [.7,.6,.5,.4,.3,.2]) await touch("touchMove",x);
+      await touch("touchEnd");
+      await previewing("項目 1.png");
+      await session.detach();
+      await ui.setViewportSize({width:1366,height:860});
+    }
+    const remembered = await ui.locator("#file-title").textContent();
+    await click("#show-members");
+    await wait(open("m0"));
+    await click("#resume-preview");
+    await previewing(remembered);
     await click("#show-members");
     await wait(open("m0"));
     await ui.locator("#query").fill("不存在的項目");
@@ -115,7 +258,10 @@ async page => {
     await wait("#work-back");
     await wait(open("m0"));
     await click(open("m1"));
+    assert(await ui.locator("#work-nav").isHidden(),"Flat results exposed nested work navigation");
+    await click("#info");
     await wait("#tags .inherited");
+    await click("#details-close");
     await click("#love");
     await wait("#love[aria-pressed=true]");
     await ui.waitForFunction(() => editing.size === 0);
@@ -162,6 +308,70 @@ async page => {
     await wait(open("w0"));
     await click('#asset-type-seg [data-value=""]');
     await wait(open("w3"));
+    await click(open("w3"));
+    await previewing("作品 3 · 0.png");
+    assert(await absent("#prev") && await absent("#next") && await ui.locator("#reel").isHidden(),
+      "Single remaining member exposed phantom siblings");
+    await click("#love");
+    await ui.waitForFunction(() => !editing.size);
+    assert(writes.at(-1).targets[0].member_ids.join() === "m3-0","Single remaining member became a whole work");
+    await click("#info");
+    await ui.locator("#tag-form input").fill("單張");
+    await ui.locator("#tag-form input").press("Enter");
+    await wait('#tags [data-tag="單張"]');
+    assert(writes.at(-1).targets[0].member_ids.join() === "m3-0" && !works[3].tags.includes("單張"),
+      "Member tag was applied to the work");
+    await closePreview();
+
+    // A request from a closed lightbox must not retarget a newer preview.
+    holdMembers = true;
+    const reading = ui.waitForRequest(r => r.url().endsWith("/works/query") && r.postDataJSON().work_id === "w4");
+    await click(open("w4"));
+    await reading;
+    await closePreview();
+    holdMembers = false;
+    await click(open("w1"));
+    await previewing("作品 1.png");
+    await releaseMembers();
+    await ui.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    assert(await ui.locator("#file-title").textContent() === "作品 1.png","Stale member query replaced the new work");
+    await closePreview();
+
+    // Opening a work changed in another tab must refresh the exact card before acting.
+    works[4].revision++;
+    works[4].cover_member_id = "m4-1";
+    for (const row of byWork.get("w4")) row.revision = works[4].revision;
+    await click(open("w4"));
+    await previewing("作品 4 · 1.png");
+    assert(await ui.evaluate(() => previewCard().revision === previewItem().revision),"Stale work kept selectable");
+    await closePreview();
+    await ui.waitForFunction(() => !pendingRead);
+
+    // Cursor navigation must not advance the underlying 200-work gallery.
+    await click(open("w5"));
+    await previewing("作品 5 · 0.png");
+    const limit = previews.find(p => p.work_id === "w5").limit;
+    assert(limit <= 48,"Unbounded member request");
+    await ui.locator("#reel button").last().click();
+    await previewing("作品 5 · "+(limit-1)+".png");
+    await click("#next");
+    await previewing("作品 5 · "+limit+".png");
+    assert(previews.some(p => p.work_id === "w5" && p.cursor),"No scoped cursor on next item");
+    await click("#prev");
+    await previewing("作品 5 · "+(limit-1)+".png");
+    await closePreview();
+    await ui.waitForFunction(() => !pendingRead);
+    await click(open("w5"));
+    await previewing("作品 5 · "+(limit-1)+".png");
+    await click("#show-members");
+    await wait(open("m5-2"));
+    await click(open("m5-2"));
+    await previewing("作品 5 · 2.png");
+    await closePreview();
+    await click("#resume-preview");
+    await previewing("作品 5 · 2.png");
+    await wait("#work-nav");
+    await closePreview();
     await click(button("members"));
     await wait(open("c0"));
     await click(open("c0"));
@@ -177,6 +387,7 @@ async page => {
     assert(await ui.locator("#selected b").textContent() === "1","Whole restoration leaked into a member selection");
     await click("#clear");
     await click(open("m0"));
+    await click("#info");
     assert(await ui.locator("#file-actions button").textContent() === "還原整件作品","Missing scope for whole restore");
     await click("#file-actions button");
     await wait("#confirm[open]");
@@ -189,15 +400,17 @@ async page => {
     await wait(open("w0"));
     reject = true;
     await click(open("w0"));
+    await wait("#reel [aria-current]");
+    const previousLike = await ui.locator("#love").getAttribute("aria-pressed");
     await click("#love");
     await wait("#asset-lightbox .error");
-    await wait("#love[aria-pressed=false]");
+    await wait(`#love[aria-pressed=${previousLike}]`);
     await back();
     const size = await ui.locator(".tile").count();
     assert(size === 48 || size === 24,"Unexpected batch size");
     stale = true;
     await ui.locator(open("w"+(size-1))).evaluate(button => button.click());
-    await click("#next");
+    await click("#work-next");
     await ui.waitForFunction(n => document.querySelector("#file-title").textContent === "作品 "+n+".png",size);
     await back();
     for (let i=2;i<=3;i++) {
@@ -223,7 +436,13 @@ async page => {
     await click("#clear");
     await click('#pages [data-step="1"]');
     await wait(open("w24"));
+    await checkRename();
+    await ui.evaluate(() => lock());
+    await wait("#login[open]");
+    assert(!await ui.locator("#details-name").getAttribute("aria-label") &&
+      !await ui.locator("#rename-stem").inputValue() && !await ui.evaluate(() => visitPositions.size),
+      "Logout retained filename or reading history");
     assert(!errors.length,errors.join("\n"));
-    return "Work, scoped favorites, shared removal and cursor window passed";
+    return "Work navigation, scoped favorites, shared removal, cursor window and inline rename passed";
   } finally { await context.close(); }
 }
