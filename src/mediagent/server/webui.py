@@ -19,12 +19,13 @@ _SCRIPT = "\n".join(
     _resource(f"{part}.js")
     for part in (
         "workspace", "components", "pickers", "playback", "motion", "work-browser", "work-actions", "library", "reel",
+        "viewer", "rename",
         "zoom-motion", "activity",
     )
 )
 _STYLES = "\n".join(
     _resource(f"{part}.css")
-    for part in ("workspace", "components", "pickers", "playback", "motion", "zoom-motion", "works")
+    for part in ("workspace", "components", "pickers", "playback", "motion", "zoom-motion", "works", "preview")
 )
 SCRIPT_HASH = b64encode(sha256(_SCRIPT.encode()).digest()).decode("ascii")
 WEBUI_HTML = (

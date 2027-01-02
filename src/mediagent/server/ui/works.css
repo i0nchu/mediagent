@@ -8,7 +8,12 @@
   padding:0; color:var(--muted); background:none; font-variant-numeric:tabular-nums;
 }
 #work-back,#earlier { color:var(--accent); background:var(--field); gap:4px }
-#work-label { margin-block:0 16px; font-size:1.125rem; overflow-wrap:anywhere }
+.work-heading:has(#work-label:not([hidden])) {
+  display:flex; align-items:center; gap:12px; justify-content:space-between; margin-bottom:16px;
+}
+#work-label { margin:0; font-size:1.125rem; overflow-wrap:anywhere }
+#resume-preview { flex:none; padding-inline:10px; color:var(--accent); gap:6px }
+#library:has(#batch:not([hidden])) #resume-preview { display:none }
 #show-members { justify-content:flex-start; background:var(--field); color:var(--accent) }
 #show-members svg:last-child { margin-left:auto }
 #tags .inherited { background:none; border:1px solid var(--line); color:var(--muted) }

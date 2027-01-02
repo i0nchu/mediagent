@@ -94,7 +94,10 @@
     </div>
     <div id="notice" role="alert" hidden></div>
     <section id="library" aria-label="媒體檔案">
-      <h2 id="work-label" hidden></h2>
+      <div class="work-heading">
+        <h2 id="work-label" hidden></h2>
+        <button id="resume-preview" data-icon="back" hidden>回到預覽</button>
+      </div>
       <div id="filter-note" hidden></div>
       <form id="batch" hidden>
         <span id="selected" aria-live="polite">已選 <b>0</b> 筆</span>
@@ -172,26 +175,56 @@
     </form>
   </dialog>
   <dialog id="asset-lightbox" aria-labelledby="file-title">
+    <div class="preview-header">
+      <button id="preview-back" data-close data-icon="back" data-tip="返回 (Esc)" autofocus>媒體庫</button>
+      <h2 id="work-name" hidden></h2>
+      <small id="work-position" hidden></small>
+    </div>
+    <div id="work-nav" role="group" aria-label="切換作品" hidden>
+      <button id="work-prev" data-icon="left">上一件作品</button>
+      <button id="work-next" data-icon="right">下一件作品</button>
+    </div>
     <div class="preview">
       <div id="player"></div>
-      <div id="reel" role="group" aria-label="本頁預覽" hidden></div>
       <button id="zoom" class="icon" data-icon="zoom" aria-label="放大圖片" data-tip="切換縮放 (Z)" aria-pressed="false"></button>
-      <button id="prev" data-tip="上一筆 (←)" class="icon" data-icon="left" aria-label="上一筆"></button>
-      <button id="next" data-tip="下一筆 (→)" class="icon" data-icon="right" aria-label="下一筆"></button>
+      <button id="prev" data-tip="上一個項目 (←)" class="icon" data-icon="left" aria-label="上一個項目"></button>
+      <button id="next" data-tip="下一個項目 (→)" class="icon" data-icon="right" aria-label="下一個項目"></button>
     </div>
-    <div class="details">
-      <div class="preview-tools">
-        <small id="position"></small>
-        <button class="icon" id="love" data-icon="heart" data-tip="收藏 (F)" aria-label="收藏"></button>
-        <button class="icon" data-close data-icon="close" aria-label="關閉" data-tip="關閉 (Esc)" autofocus></button>
+    <div class="preview-footer">
+      <div class="preview-bar">
+        <div class="preview-caption" aria-live="polite" aria-atomic="true">
+          <h2 id="file-title"></h2>
+          <small id="position"></small>
+        </div>
+        <div id="reel" role="group" aria-label="項目預覽" hidden></div>
+        <div class="preview-actions">
+          <button id="show-members" hidden aria-label="查看作品項目"></button>
+          <button class="icon" id="love" data-icon="heart" data-tip="收藏 (F)" aria-label="收藏"></button>
+          <button class="icon" id="info" data-icon="info" aria-label="檔案資訊與操作" data-tip="檔案資訊與操作" aria-controls="preview-details" aria-expanded="false"></button>
+        </div>
       </div>
-      <h2 id="file-title"></h2>
-      <button id="show-members" hidden aria-label="查看作品項目"></button>
+    </div>
+    <aside id="preview-details" class="details" aria-labelledby="details-scope" hidden>
+      <div class="preview-tools">
+        <small id="details-scope"></small>
+        <button class="icon" id="details-close" data-icon="close" aria-label="收合資訊" data-tip="收合資訊 (Esc)"></button>
+      </div>
+      <button type="button" id="details-name" aria-label="檔案名稱" aria-disabled="true"></button>
+      <form id="rename-form" autocomplete="off" novalidate hidden>
+        <input id="rename-stem" aria-label="檔案名稱" aria-describedby="rename-suffix rename-impact" autocapitalize="off" spellcheck="false" enterkeyhint="done">
+        <span id="rename-suffix"></span>
+        <small id="rename-impact" hidden></small>
+      </form>
       <div id="metadata"></div>
+      <div id="scope-picker" role="group" aria-label="操作範圍" hidden>
+        <button id="scope-item" aria-pressed="true">這個項目</button>
+        <button id="scope-work" aria-pressed="false">整件作品</button>
+      </div>
+      <button id="work-love" data-icon="heart" aria-pressed="false" hidden>收藏作品</button>
       <h3>標籤</h3><div id="tags"></div>
       <form id="tag-form" autocomplete="off"><input aria-label="新增標籤" maxlength="80" required placeholder="新增標籤"><button>加入</button></form>
       <div id="file-actions" class="actions"></div>
-    </div>
+    </aside>
   </dialog>
   <div id="hint" popover="manual" role="tooltip"></div>
   <div id="toast" role="status" hidden></div>

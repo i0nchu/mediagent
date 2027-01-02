@@ -228,7 +228,7 @@ $("#assets").onclick = e => {
     return enterWork(item,hasMatches(item));
   }
   if (e.target.closest(".like")) return run(() => toggleLike(state.items[index]));
-  if (!state.selecting) return showItem(index);
+  if (!state.selecting) return run(() => openPreview(index));
   if (state.items[index].review) return report(new Error(errors.needs_review));
   if (requiresWorkRestore(state.items[index])) return report(new Error(errors.work_removed));
   const key = tile.dataset.key;
@@ -351,11 +351,12 @@ function disposePlayer() {
   }
   $("#player").replaceChildren();
 }
-function showItem(index,direction = 0) {
-  const a = state.items[index];
-  if (!a) return;
-  stopPreviewMotion();
-  state.index = index;
+function renderPreview(direction = 0) {
+  const a = previewItem();
+  rememberMember();
+  cancelRename();
+  wholeScope = false;
+  if (!previewMotion || direction) stopPreviewMotion();
   preview.querySelector(".error")?.remove();
   const player = $("#player");
   if (player.classList.contains("zoomed")) zoom(false);
@@ -371,7 +372,7 @@ function showItem(index,direction = 0) {
   else player.textContent = "此格式請下載後開啟";
   const media = player.firstElementChild;
   // Keep the current frame visible while the full-size image arrives, even during a swipe.
-  const thumb = $("#assets").children[index]?.querySelector(".thumb img");
+  const thumb = previewThumb(previewIndex());
   if (media?.matches("img") && !media.complete && thumb?.naturalWidth && thumb.currentSrc !== media.src) {
     media.style.backgroundImage = `url(${JSON.stringify(thumb.currentSrc)})`;
     media.onload = () => { media.style.backgroundImage = ""; };
@@ -384,18 +385,29 @@ function showItem(index,direction = 0) {
     player.textContent = "無法預覽，請確認原檔是否存在。";
   };
   if (media?.matches("audio,video")) mountPlayback(media);
-  const position = (a.work_id ? workOffset() : state.page * pageSize) + index + 1;
-  const unit = a.work_id ? scopeName(a)+" " : "";
-  $("#position").textContent = unit + position + (state.total == null ? "" : " / "+state.total);
-  $("#prev").disabled = index === 0 && !(a.work_id ? cursorFor(-1) : state.page);
-  $("#next").disabled = a.work_id ? index === state.items.length-1 && !cursorFor(1) : position >= state.total;
   $("#file-title").textContent = a.filename;
-  $("#show-members").hidden = !canExpand(a);
-  if (canExpand(a)) {
-    const text = `查看全部 ${a.member_count} 個項目`;
-    $("#show-members").setAttribute("aria-label",text);
-    $("#show-members").innerHTML = icon("stack")+esc(text)+icon("right");
-  }
+  $("#info").hidden = false;
+  paintPosition();
+  clearFieldError($("#tag-form input"));
+  $("#tag-form input").value = "";
+  renderDetails();
+  hideHint();
+  const opening = !preview.open;
+  if (opening) preview.showModal();
+  updateReel(previewIndex(),opening);
+  if (opening) expandPreview(state.index);
+  else slidePreview(media,direction);
+  $(".details").scrollTop = 0;
+}
+function renderDetails() {
+  const a = previewItem(), target = actionItem();
+  const unit = target.work_id ? scopeName(target) : "";
+  $("#details-scope").textContent = wholeScope ? "管理整件作品" : unit+"資訊";
+  $("#scope-picker").hidden = !memberPage || a.review || requiresWorkRestore(a);
+  $("#scope-work").setAttribute("aria-pressed",String(wholeScope));
+  $("#scope-item").setAttribute("aria-pressed",String(!wholeScope));
+  paintFilename();
+  const url = esc(a.media_url);
   $("#metadata").innerHTML = `<div>${kinds[a.media_type]} · ${bytes(a.size_bytes)} · ${esc(a.platform === "local" ? "本機" : a.platform)}</div>
     <div>加入於 ${date(a.created_at)}</div>${a.author_name ? `<div>作者　${esc(a.author_name)}</div>` : ""}
     ${a.source_url ? `<a href="${esc(a.source_url)}" target="_blank" rel="noreferrer">開啟原始連結 ${icon("external")}</a>` : ""}
@@ -405,27 +417,25 @@ function showItem(index,direction = 0) {
   clearFieldError($("#tag-form input"));
   $("#tag-form input").value = "";
   $("#tag-form").hidden = removed() || !!a.review;
-  paintTags(a);
-  const download = a.media_url && !removed() ?
+  paintTags(target);
+  const download = !wholeScope && a.media_url && !removed() ?
     `<a class="btn primary" href="${url}${url.includes("?") ? "&" : "?"}download=1">${icon("download")}下載原檔</a>` : "";
   const action = removed() ? `<button class="primary">${icon("restore")}還原${requiresWorkRestore(a) ? "整件作品" : unit.trim()}</button>` :
     `<button class="danger">${icon("trash")}移除${unit.trim()}</button>`;
   $("#file-actions").innerHTML = download + (a.review ? "" : action);
-  hideHint();
-  const opening = !preview.open;
-  if (opening) preview.showModal();
-  updateReel(index,opening);
-  if (opening) expandPreview(index);
-  else slidePreview(media,direction);
-  $(".details").scrollTop = 0;
 }
 const editing = new Set();
 function paintTags(a) {
-  $("#love").hidden = removed() || !!a.review;
-  $("#love").setAttribute("aria-pressed",String(liked(a)));
+  const shown = previewItem();
   const scope = a.work_id ? scopeName(a) : "";
-  $("#love").setAttribute("aria-label","收藏"+scope);
-  $("#love").dataset.tip = (liked(a) ? "取消收藏" : "加入收藏") + scope + " (F)";
+  const visibleScope = shown.work_id ? scopeName(shown) : "";
+  $("#love").hidden = removed() || !!shown.review;
+  $("#love").setAttribute("aria-pressed",String(liked(shown)));
+  $("#love").setAttribute("aria-label","收藏"+visibleScope);
+  $("#love").dataset.tip = (liked(shown) ? "取消收藏" : "加入收藏") + visibleScope + " (F)";
+  $("#work-love").hidden = !wholeScope || removed() || !!a.review;
+  $("#work-love").setAttribute("aria-pressed",String(liked(a)));
+  $("#work-love").lastChild.textContent = liked(a) ? "已收藏作品" : "收藏作品";
   $(".details h3").textContent = scope + "標籤";
   const visible = t => t !== favorite && !/^(source|type):/i.test(t);
   const own = a.tags.filter(visible).map(t => removed() || a.review ? `<span class="pill">${esc(t)}</span>` :
@@ -461,15 +471,15 @@ async function editTags(a,changes,optimistic) {
 function toggleLike(a) {
   if (a.review || removed()) return;
   if (!editing.has(a.work_id || a.asset_id) && !liked(a)) {
-    const heart = preview.open ? $("#love") : $("#assets").children[state.items.indexOf(a)]?.querySelector(".like");
+    const heart = preview.open ? $(a === previewItem() ? "#love" : "#work-love") : $("#assets").children[state.items.indexOf(a)]?.querySelector(".like");
     if (heart) pulseFavorite(heart);
   }
   return liked(a) ? editTags(a,{remove:[favorite]},a.tags.filter(t => t !== favorite)) :
     editTags(a,{add:[favorite]},[...a.tags,favorite]);
 }
-$("#love").onclick = () => run(() => toggleLike(state.items[state.index]));
+$("#love").onclick = () => run(() => toggleLike(previewItem()));
 async function changeTag(changes) {
-  const a = state.items[state.index];
+  const a = actionItem();
   if (a.review || editing.has(a.work_id || a.asset_id)) return;
   preview.inert = true;
   try {
@@ -525,11 +535,13 @@ stage.onclick = e => {
 stage.onpointerdown = e => {
   didDrag = false;
   if (!e.isPrimary) { clearSwipe(); didDrag = true; return; }
-  const image = stage.firstElementChild;
-  if (e.pointerType === "mouse" || !image?.matches("img") || stage.classList.contains("zoomed")) return;
+  if (e.pointerType === "mouse" || stage.classList.contains("zoomed") || !previewItem() ||
+      e.target.closest(".playback-controls,button") || document.fullscreenElement || document.pictureInPictureElement) return;
+  const media = stage.firstElementChild;
+  const plain = !media?.matches("img");
   cancelAnimationFrame(swipeFrame);
-  image.setPointerCapture(e.pointerId);
-  drag = {id:e.pointerId, start:e.clientX, top:e.clientY, from:swipeX, width:stage.clientWidth,
+  (media?.matches("img,video") ? media : stage).setPointerCapture(e.pointerId);
+  drag = {id:e.pointerId, plain, start:e.clientX, top:e.clientY, from:swipeX, width:stage.clientWidth,
     x:e.clientX, time:e.timeStamp, velocity:0};
 };
 stage.onpointermove = e => {
@@ -545,12 +557,12 @@ stage.onpointermove = e => {
   drag.velocity = (e.clientX - drag.x) / Math.max(e.timeStamp - drag.time,8);
   drag.x = e.clientX;
   drag.time = e.timeStamp;
-  if (lessMotion.matches) return;
+  if (lessMotion.matches || drag.plain) return;
   if (drag.side !== side) {
     drag.side = side;
     neighbor?.remove();
     // Reuse the visible thumbnail. Never fetch adjacent originals speculatively.
-    const thumb = $("#assets").children[state.index + side]?.querySelector(".thumb img");
+    const thumb = previewThumb(previewIndex()+side);
     neighbor = side && thumb?.naturalWidth ? thumb.cloneNode() : null;
     if (neighbor) {
       neighbor.className = "swipe-neighbor";
@@ -568,7 +580,7 @@ stage.onpointercancel = stage.onlostpointercapture = e => {
 };
 stage.onpointerup = e => {
   if (drag?.id !== e.pointerId) return;
-  const {width,from,start,time} = drag;
+  const {width,from,start,time,plain} = drag;
   const velocity = e.timeStamp - time < 50 ? drag.velocity : 0;
   drag = null;
   const delta = e.clientX - start;
@@ -580,6 +592,7 @@ stage.onpointerup = e => {
     settleSlide(swipeX,target.disabled ? 0 : velocity,width);
     return;
   }
+  if (plain) return target.click();
   const previous = stage.firstElementChild;
   target.click();
   if (previous === stage.firstElementChild) return settleSlide(swipeX,0,width);
@@ -602,7 +615,7 @@ $("#tags").onclick = e => {
 };
 $("#file-actions").onclick = e => {
   if (!e.target.closest("button")) return;
-  const a = state.items[state.index];
+  const a = actionItem();
   const action = removed() ? "restore" : "remove";
   if (a.work_id) return run(() => workBatch(action,[a],null,requiresWorkRestore(a)),e.target.closest("button"));
   run(async () => {
@@ -614,7 +627,7 @@ $("#file-actions").onclick = e => {
     await refresh();
   },e.target.closest("button"));
 };
-async function move(delta,slide) {
+async function moveThroughLibrary(delta,slide) {
   if (preview.inert) return;
   const fromReel = reel.contains(document.activeElement);
   let index = state.index + delta;
@@ -637,18 +650,15 @@ async function move(delta,slide) {
       : (delta < 0 ? state.items.length-1 : 0);
   }
   if (preview.open) {
-    showItem(index,slide ? delta : 0);
+    await openPreview(index,slide ? delta : 0);
     if (fromReel && !curtain.open && !reel.contains(document.activeElement))
       (reel.querySelector("[aria-current]") || $("#asset-lightbox [data-close]")).focus({preventScroll:true});
   }
 }
-// Swipes and keyboard shortcuts already dispatch these clicks programmatically.
-$("#prev").onclick = event => run(() => move(-1,event.isTrusted));
-$("#next").onclick = event => run(() => move(1,event.isTrusted));
 preview.onclose = () => {
   if (preview.open) return;
   disposePlayer();
-  clearReel();
+  resetPreview();
   if (state.authenticated && libraryView()) {
     const item = $(`[data-item="${state.index}"]`);
     item?.focus({preventScroll:true});

@@ -6,6 +6,8 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, ch => (
   {"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[ch]
 ));
 const paths = {
+  back:"M20 12H4m7-7-7 7 7 7",
+  info:"M22 12A10 10 0 1 1 2 12a10 10 0 1 1 20 0ZM12 16.5v-5m0-4v.1",
   stack:"M9 3h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 8v10a3 3 0 0 0 3 3h10",
   eye:"M2 12c4-9 16-9 20 0-4 9-16 9-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
   drive:"M3 13 5.3 5.5Q5.7 4 7.2 4h9.6q1.5 0 1.9 1.5L21 13M5 12h14a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Zm2 4h.1m3 0h.1",
@@ -92,7 +94,7 @@ function report(error) {
       alert = document.createElement("div");
       alert.setAttribute("role", "alert");
       alert.className = "error";
-      (modal.querySelector(".details") || modal.querySelector("form") || modal).prepend(alert);
+      (modal === preview ? (inspector.hidden ? modal : inspector) : modal.querySelector("form") || modal).prepend(alert);
     }
     alert.textContent = msg;
     alert.insertAdjacentHTML("afterbegin",icon("warning"));
@@ -126,6 +128,9 @@ function ask(title, message, action) {
   return new Promise(resolve => modal.addEventListener("close", () => resolve(modal.returnValue === "ok"), {once:true}));
 }
 const errors = {
+  invalid_filename:"請使用有效的檔名，並保留原本的副檔名。",
+  filename_conflict:"已有同名檔案，請換個名稱。",
+  references_conflict:"共用此檔案的項目有變動，請再確認一次。",
   stale_cursor:"清單已更新，請重新整理。",
   revision_conflict:"作品已變更，請重新整理後再選取。",
   scope_conflict:"這件作品需整組管理，請回到作品檢視。",
@@ -192,7 +197,12 @@ function lock() {
   stopPreviewMotion();
   closePickers();
   disposePlayer();
-  clearReel();
+  resetPreview();
+  visitPositions.clear();
+  $("#resume-preview").hidden = true;
+  filenameButton.removeAttribute("aria-label");
+  delete filenameButton.dataset.tip;
+  $("#show-members").removeAttribute("aria-label");
   maskToken();
   state.authenticated = false;
   session++;
@@ -209,7 +219,7 @@ function lock() {
   state.version = null;
   $("#rows").lastHTML = "";
   $("#filters").hidePopover?.();
-  for (const name of ["assets","rows","metadata","storage","tags","choices","player","total","filter-note","file-title","file-actions","confirm-title","confirm p","toast","notice","asset-platform-filter","source","pages","pending","position","job-filters","work-label","show-members"]) {
+  for (const name of ["assets","rows","metadata","storage","tags","choices","player","total","filter-note","file-title","file-actions","confirm-title","confirm p","toast","notice","asset-platform-filter","source","pages","pending","position","job-filters","work-label","show-members","details-name","details-scope","work-name","work-position"]) {
     $("#" + name).replaceChildren();
   }
   dismissToast();
@@ -437,8 +447,9 @@ document.addEventListener("keydown", event => {
     }
   }
   if (dialog() !== preview || event.target.closest("video,audio") || preview.inert) return;
+  if (inspectorOverlay()) return;
   if (key === "z" && !$("#zoom").hidden) $("#zoom").click();
   if (key === "arrowright") $("#next").click();
   if (key === "arrowleft") $("#prev").click();
-  if (key === "f" && !removed() && !event.repeat) $("#love").click();
+  if (key === "f" && !removed() && !$("#love").hidden && !event.repeat) $("#love").click();
 });

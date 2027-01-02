@@ -3,7 +3,9 @@ function workTargets(items,restoreWhole) {
   const grouped = new Map();
   for (const item of items) {
     if (item.review) throw new Error(errors.needs_review);
-    if (Boolean(item.member_id) !== inMembers() || !["whole","parts"].includes(item.mode))
+    const nested = preview.open && memberPage && item === previewItem() &&
+      item.work_id === previewCard().work_id;
+    if (Boolean(item.member_id) !== Boolean(inMembers() || nested) || !["whole","parts"].includes(item.mode))
       throw new Error(errors.scope_conflict);
     if (requiresWorkRestore(item) && !restoreWhole) throw new Error(errors.work_removed);
     const scope = memberScope(item) && !restoreWhole ? "members" : "work";
@@ -28,14 +30,22 @@ function workRequest(action,items,changes = {},restoreWhole = false) {
 const submitWork = body => api("/api/works/actions","POST",body);
 
 function updateWorkRows(item,tags,revision) {
-  state.items.forEach((row,index) => {
-    if (row.work_id !== item.work_id) return;
+  const current = memberPage && previewCard()?.work_id === item.work_id;
+  for (const row of [...state.items,...(memberPage?.assets || [])]) {
+    if (row.work_id !== item.work_id) continue;
     if (revision != null) row.revision = revision;
-    if (row.item_key !== item.item_key) return;
-    row.tags = tags;
-    paintTile($("#assets").children[index],row,index);
-    if (preview.open && state.index === index) paintTags(row);
+    if (row.item_key === item.item_key) row.tags = tags;
+    if (current && !item.member_id && row.member_id) row.inherited_tags = tags.filter(t => t !== favorite);
+  }
+  if (current && item.member_id) {
+    const any = memberPage.assets.some(liked);
+    if (any || memberPage.assets.length === memberPage.total) previewCard().has_favorites = any;
+    else dirty = true;
+  }
+  state.items.forEach((row,index) => {
+    if (row.work_id === item.work_id) paintTile($("#assets").children[index],row,index);
   });
+  if (preview.open && previewItem()?.work_id === item.work_id) paintTags(actionItem());
 }
 async function editWorkTags(item,changes,optimistic) {
   const id = item.work_id;
@@ -49,10 +59,10 @@ async function editWorkTags(item,changes,optimistic) {
     const row = result.results?.find(r => r.work_id === id);
     if (!row?.ok) throw new Error(errors[row?.code] || "未能儲存變更。");
     const tags = memberScope(item) ? row.member_tags[item.member_id] : row.tags;
-    if (state.items.includes(item)) updateWorkRows(item,tags,row.revision);
-    else dirty = true;
+    updateWorkRows(item,tags,row.revision);
+    if (!state.items.includes(item) && !memberPage?.assets.includes(item)) dirty = true;
   } catch (error) {
-    if (optimistic && state.items.includes(item)) updateWorkRows(item,before);
+    if (optimistic) updateWorkRows(item,before);
     if (error.code === "revision_conflict") dirty = true;
     throw error;
   } finally { editing.delete(id); }
@@ -65,11 +75,13 @@ async function workBatch(action,items,tag,restoreWhole = false) {
   const label = {tag:"加標籤",remove:"移除",restore:"還原"}[action];
   const view = state.view, epoch = session;
   const opened = preview.open;
+  const displayed = opened && previewItem();
   // While the dry run was in flight the user could change the selection, switch
   // scopes or move to another preview. Consent only applies to the original set.
   const stillTargeted = () => epoch === session && !curtain.open && !document.hidden && view === state.view &&
-    !$("#assets").inert && opened === preview.open && items.every(a => state.items.includes(a)) &&
-    (opened ? state.items[state.index] === items[0] : state.selecting && items.length === state.selected.size &&
+    !$("#assets").inert && opened === preview.open &&
+    (opened ? displayed === previewItem() && actionItem() === items[0] :
+      state.selecting && items.every(a => state.items.includes(a)) && items.length === state.selected.size &&
       items.every(a => state.selected.has(a.item_key)));
   changing = true;
   $("#batch").inert = true;
@@ -92,7 +104,10 @@ async function workBatch(action,items,tag,restoreWhole = false) {
     const response = await submitWork(request);
     const failed = response.results.filter(result => !result.ok);
     const succeeded = response.results.length-failed.length;
-    if (opened && state.items[state.index] === items[0] && succeeded) preview.close();
+    if (opened && succeeded) {
+      if (displayed === previewItem() && actionItem() === items[0]) preview.close();
+      else dirty = true;
+    }
     if (libraryView() && state.view === view && !preview.open) {
       endSelection();
       await refresh();

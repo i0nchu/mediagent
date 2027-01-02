@@ -1,4 +1,13 @@
-// Reuse only thumbnails the library has already fetched. A missing thumbnail keeps its type icon.
+// Nested member thumbnails are independent of the underlying library grid.
+function previewThumb(index) {
+  if (!memberPage) return $("#assets").children[index]?.querySelector(".thumb img");
+  if (reelItems === memberPage.assets) {
+    const image = reel.children[index]?.querySelector("img");
+    if (image?.naturalWidth) return image;
+  }
+  if (memberPage.assets[index]?.member_id === previewCard().cover_member_id)
+    return $("#assets").children[state.index]?.querySelector(".thumb img");
+}
 const reel = $("#reel");
 let reelItems, reelEvents;
 function clearReel() {
@@ -16,7 +25,17 @@ function makeFrame(item,index) {
   frame.dataset.index = index;
   frame.dataset.tip = item.filename;
   frame.innerHTML = icon(item.media_type);
-  const thumb = $("#assets").children[index]?.querySelector(".thumb img");
+  if (memberPage && item.thumbnail_url) {
+    const img = new Image();
+    img.alt = "";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.onerror = () => { frame.innerHTML = icon(item.media_type); };
+    img.src = item.thumbnail_url;
+    frame.replaceChildren(img);
+    return frame;
+  }
+  const thumb = previewThumb(index);
   if (!thumb) return frame;
   function paint() {
     if (!thumb.naturalWidth) return;
@@ -29,13 +48,13 @@ function makeFrame(item,index) {
 }
 
 function updateReel(index,opening) {
-  if (removed() || state.items.length < 2) return clearReel();
+  if (removed() || (workView() && !memberPage) || previewRows().length < 2) return clearReel();
   const focus = reel.contains(document.activeElement);
-  const rebuild = reelItems !== state.items;
+  const rebuild = reelItems !== previewRows();
   if (rebuild) {
     clearReel();
     reelEvents = new AbortController();
-    reelItems = state.items;
+    reelItems = previewRows();
     reel.replaceChildren(...reelItems.map(makeFrame));
     reel.hidden = false;
   }
@@ -58,8 +77,11 @@ function centerFrame(smooth) {
 }
 reel.onclick = event => {
   const button = event.target.closest("button");
-  if (!button || preview.inert || curtain.open || state.items !== reelItems) return;
+  if (!button || preview.inert || curtain.open || previewRows() !== reelItems) return;
   const index = Number(button.dataset.index);
-  if (index !== state.index) showItem(index,Math.sign(index - state.index));
+  const direction = Math.sign(index-previewIndex());
+  if (!direction) return;
+  if (memberPage) selectMember(index,direction);
+  else run(() => openPreview(index,direction));
 };
 window.addEventListener("resize",() => { if (preview.open) centerFrame(false); });

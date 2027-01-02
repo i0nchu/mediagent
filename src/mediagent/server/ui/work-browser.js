@@ -29,6 +29,7 @@ function showUnit() {
   if (!group.hidden) setActive(group,group.querySelector(`[data-unit="${state.unit}"]`));
   $("#work-back").hidden = $("#work-label").hidden = !enabled || !state.parent;
   $("#work-label").textContent = state.parent?.name || "";
+  $("#resume-preview").hidden = !enabled || !state.parent?.fromPreview;
   $("#title").textContent = state.parent ? "項目" : labels[state.view];
   $("#total").removeAttribute("aria-label");
 }
@@ -47,7 +48,7 @@ function enterWork(item,matched = false) {
   const parent = {
     id:item.work_id, name:item.filename, query:state.query, exact:state.exact, kind:state.kind,
     origin:state.origin, sort:$("#sort").value,
-    anchor:workAnchor(index),
+    anchor:workAnchor(index), fromPreview:preview.open,
   };
   if (preview.open) preview.close();
   if (!matched) clearFilters();
@@ -63,7 +64,7 @@ function clearWorkFilters() {
   filter();
 }
 $("#show-members").onclick = () => enterWork(state.items[state.index]);
-$("#work-back").onclick = () => {
+async function returnToWorks(resume) {
   const parent = state.parent;
   if (!parent) return;
   clearFilters();
@@ -77,8 +78,14 @@ $("#work-back").onclick = () => {
   if (state.query) $("#find").setAttribute("aria-expanded","true");
   showUnit();
   returnAnchor = parent.anchor;
-  run(refresh);
-};
+  const expected = revision+1;
+  await refresh();
+  if (!resume || revision !== expected || dialog() || !libraryView() || inMembers()) return;
+  const index = state.items.findIndex(row => row.work_id === parent.id);
+  if (index >= 0) await openPreview(index);
+}
+$("#work-back").onclick = () => run(() => returnToWorks(false));
+$("#resume-preview").onclick = () => run(() => returnToWorks(true));
 function workOffset() { return batches[0]?.offset || 0; }
 function workAnchor(index) {
   if (!batches.length) return;

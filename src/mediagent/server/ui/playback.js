@@ -143,6 +143,7 @@ function mountPlayback(media) {
 
   play.onclick = () => media.paused ? perform(() => media.play(),"無法播放，請重試") : media.pause();
   on(media,"click",() => {
+    if (didDrag) return;
     if (bar.classList.contains("idle")) return wake();
     play.focus({preventScroll:true});
     play.click();

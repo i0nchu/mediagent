@@ -1,0 +1,186 @@
+/* The work controls stay outside the stage. The caption and filmstrip belong
+   to the item on screen, including when the inspector narrows the stage. */
+#asset-lightbox[open] {
+  --tap:44px;
+  --viewer-pad:24px;
+  width:100vw; max-width:none; height:100dvh; max-height:100dvh; margin:0;
+  border-radius:0; background:var(--bg); box-shadow:none;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  grid-template-columns:minmax(0,1fr) auto auto;
+  grid-template-rows:auto minmax(0,1fr) auto;
+}
+.preview-header,#work-nav,.preview-actions {
+  display:flex; align-items:center; gap:4px; min-width:0;
+}
+.preview-header,#work-nav {
+  min-height:72px; padding-inline:var(--viewer-pad); border-bottom:1px solid var(--line);
+}
+.preview-header { grid-area:1/1; gap:12px }
+#preview-back { flex:none; margin-left:-12px }
+#work-name,#file-title {
+  overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+  font-size:1rem; letter-spacing:-.01em; line-height:1.5;
+}
+#work-name { padding-left:16px; border-left:1px solid var(--line); font-size:1.0625rem }
+#work-position { flex:none; white-space:nowrap }
+#work-nav { grid-area:1/2; padding-left:0 }
+#work-next { background:var(--field) }
+#work-next svg { order:1 }
+.preview-header svg,.preview-actions svg,#work-nav svg { width:20px; height:20px }
+#asset-lightbox > .error {
+  grid-area:2/1/3/3; align-self:start; justify-self:center;
+  margin:12px; max-width:min(80%,34rem); z-index:2;
+}
+.preview { grid-area:2/1/3/3; min-width:0 }
+#player:not(.zoomed):not(:fullscreen) { touch-action:pan-y pinch-zoom }
+.preview > .icon { border:1px solid #ffffff26 }
+.preview :is(#prev,#next) { width:48px; height:48px }
+.preview :is(#prev,#next) svg { width:24px; height:24px }
+.preview #prev { left:20px }
+.preview #next { right:20px }
+.preview #zoom { top:12px; left:12px }
+
+.preview-footer {
+  grid-area:3/1/4/3; min-width:0; border-top:1px solid var(--line);
+  container:preview-bar / inline-size;
+}
+.preview-bar {
+  display:grid; align-items:center; gap:12px;
+  grid-template-columns:minmax(0,1fr) minmax(0,2fr) minmax(max-content,1fr);
+  padding:16px var(--viewer-pad);
+}
+.preview-caption { grid-area:1/1; min-width:0 }
+#file-title { font-weight:600 }
+#position { display:block }
+.preview-actions { grid-area:1/3; justify-self:end }
+.preview-actions .icon { color:var(--ink) }
+#info[aria-expanded=true] { background:var(--tint); color:var(--accent) }
+.preview-actions #show-members { padding-inline:8px; color:var(--ink); background:none }
+.preview-bar:has(#reel[hidden]) { grid-template-columns:minmax(0,1fr) auto }
+.preview-bar:has(#reel[hidden]) .preview-actions { grid-column:2 }
+.preview-bar #reel {
+  display:flex; grid-area:1/2; align-items:center; gap:6px; min-width:0;
+  padding:6px; margin:0 auto; scroll-padding-inline:6px;
+}
+#reel button {
+  width:clamp(64px,7.5cqw,80px); height:clamp(52px,5.6cqw,60px);
+  padding:3px; border:2px solid transparent; border-radius:12px;
+  opacity:.68; color:var(--muted);
+}
+#reel button img,#reel [aria-current] img { width:100%; height:100%; border-radius:7px }
+#reel button[aria-current] {
+  outline:none; opacity:1; background:transparent; border-color:var(--ink);
+}
+#reel button:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+
+/* The work-level action always has a label, even when the item also has a heart. */
+#preview-details {
+  grid-area:1/3/-1/4; width:clamp(320px,28vw,376px);
+  background:var(--panel); border-left:1px solid var(--line); scroll-padding-block:76px 16px;
+}
+.preview-tools { justify-content:space-between; padding-block:14px }
+#details-close { margin-right:-8px }
+#details-name {
+  padding:0; justify-content:flex-start; white-space:normal; overflow-wrap:anywhere;
+  text-align:start; border-radius:4px; font-size:1.125rem; font-weight:600; line-height:1.4;
+  letter-spacing:-.01em; background:none;
+}
+#details-name[aria-disabled=true] { cursor:default; user-select:text; -webkit-user-select:text }
+#rename-form {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px;
+  align-items:center; font-size:1rem;
+}
+#rename-stem { padding-inline:8px; font-weight:600 }
+#rename-suffix { max-width:8ch; color:var(--muted) }
+#rename-form .field-error,#rename-impact { grid-column:1/-1 }
+#rename-impact { color:var(--ink); line-height:1.5 }
+#scope-picker {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px;
+  padding:4px; border-radius:12px; background:var(--field);
+}
+#scope-picker button { padding-inline:4px; border-radius:8px; color:var(--muted) }
+#scope-picker [aria-pressed=true] {
+  background:var(--panel); color:var(--ink); font-weight:650; box-shadow:var(--lift);
+}
+#work-love { border:1px solid var(--stroke) }
+#work-love[aria-pressed=true] svg { color:var(--love); fill:currentColor }
+#file-actions:empty { display:none }
+
+@media (hover:hover) and (pointer:fine) {
+  #details-name:not([aria-disabled=true]):hover {
+    color:var(--accent); text-decoration:underline; text-underline-offset:4px;
+  }
+  #work-next:enabled:hover,.preview-actions #show-members:enabled:hover { background:var(--hover) }
+  #reel button:enabled:hover { opacity:1 }
+}
+@media (prefers-reduced-motion:no-preference) {
+  body:not(.keyboard) #preview-details:not([hidden]) {
+    transition:transform 200ms var(--ease-out),opacity 160ms ease;
+    @starting-style { opacity:0; transform:translateX(12px) }
+  }
+}
+@media (min-width:841px) and (max-width:1060px) {
+  /* Keep the work name legible beside both navigation and a docked inspector. */
+  #asset-lightbox:has(#preview-details:not([hidden])) .preview-header {
+    display:grid; grid-template-columns:auto minmax(0,1fr); align-content:center; gap:0 8px;
+    padding-inline:16px 8px;
+  }
+  #preview-back { grid-area:1/1/3/2 }
+  #work-name { grid-area:1/2 }
+  #work-position { grid-area:2/2 }
+  #asset-lightbox:has(#preview-details:not([hidden])) #work-name { padding-left:0; border:0 }
+  #work-nav { padding-right:12px }
+  #work-nav button { padding-inline:6px }
+}
+@media (max-width:840px) {
+  #asset-lightbox[open] {
+    --viewer-pad:16px;
+    grid-template-rows:auto minmax(0,1fr) auto auto;
+  }
+  .preview-header { grid-column:1/3; gap:8px; min-height:60px }
+  #work-name { padding-left:12px }
+  #work-position { margin-left:auto }
+  #work-nav {
+    grid-area:4/1/5/3; min-height:0; padding:8px 12px; gap:12px;
+    border-top:1px solid var(--line); border-bottom:0;
+  }
+  #work-nav button { flex:1; padding-inline:4px }
+  .preview :is(#prev,#next) { width:44px; height:44px }
+  .preview #prev { left:8px }
+  .preview #next { right:8px }
+  #preview-details {
+    grid-area:1/1/-1/-1; justify-self:end; width:min(100%,420px); z-index:3;
+    padding:0 16px 16px; gap:12px; box-shadow:0 0 0 100vmax #06080b99;
+  }
+  .preview-tools { padding-block:8px }
+}
+@media (max-width:560px) {
+  #preview-details { width:100%; border:0 }
+}
+@container preview-bar (max-width:840px) {
+  .preview-bar { grid-template-columns:minmax(0,1fr) auto; gap:6px; padding:12px var(--viewer-pad) }
+  .preview-actions { grid-column:2; gap:0 }
+  .preview-bar #reel { grid-area:2/1/3/3; gap:4px; padding:4px }
+  #reel button { width:min(20cqw,76px); height:clamp(46px,15cqw,58px) }
+}
+@container preview-bar (max-width:370px) {
+  .preview-bar { padding-inline:12px }
+  .preview-actions #show-members { font-size:.8125rem; gap:4px; padding-inline:4px }
+}
+@media (max-height:540px) {
+  .preview-header,#work-nav { min-height:48px; padding-block:2px }
+  .preview-bar { padding-block:4px }
+  .preview-bar #reel { padding-block:4px }
+  #reel button { height:44px; width:56px }
+  .preview:has(.playback-controls) :is(#prev,#next) { top:calc(50% - 48px) }
+}
+@media (min-width:570px) and (max-height:540px) {
+  .preview-header { grid-column:1; padding-right:8px; gap:4px }
+  #work-nav {
+    grid-area:1/2; border-top:0; border-bottom:1px solid var(--line); gap:4px;
+    padding-inline:0 12px;
+  }
+  .preview-bar { grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) auto }
+  .preview-actions { grid-column:3 }
+  .preview-bar #reel { grid-area:1/2 }
+}
